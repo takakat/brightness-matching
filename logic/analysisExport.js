@@ -6,7 +6,7 @@ import {
 } from "../config/scales.js";
 
 const PHASE_ORDER = {
-  consent: 1,
+  // 同意記録は別ファイルにし、課題のフェーズ番号は既存データに合わせます。
   pre_sd: 2,
   pre_matching: 3,
   writing: 4,
@@ -26,6 +26,7 @@ export const ANALYSIS_CSV_COLUMNS = [
   "phase_order",
   "phase_trial_index",
   "participant_id",
+  "attempt_id",
   "subject_id",
   "completion_code",
   "condition_id",
@@ -98,9 +99,16 @@ export const ANALYSIS_CSV_COLUMNS = [
   "writing_task_stimulus_role",
   "char_count",
   "essay",
-  "consent_date",
   "consent_gender",
   "consent_age",
+];
+
+// 同意ファイルには照合と同意の確認に必要な項目だけを出力します。
+export const CONSENT_CSV_COLUMNS = [
+  "participant_id",
+  "attempt_id",
+  "trial_type",
+  "consent_date",
   "consent_signature",
   "consent_agreed_count",
   "consent_complete",
@@ -309,11 +317,15 @@ function resolveSelectedIds(rows, experimentState) {
 
 function resolveMetaRows(rows, experimentState) {
   // 参加者 ID、条件、選定済み刺激など、全行に共通するメタ情報を集約します。
-  const firstRow = rows.find(Boolean) ?? {};
+  const firstRow = rows.find((row) => ANALYSIS_PHASES.has(row.phase)) ?? {};
+  const consent = rows.find((row) => row.phase === "consent");
   const selectedIds = resolveSelectedIds(rows, experimentState);
 
   return {
     participantId: experimentState.participantId ?? firstRow.participant_id ?? null,
+    attemptId: experimentState.attemptId ?? firstRow.attempt_id ?? null,
+    consentGender: consent?.consent_gender ?? null,
+    consentAge: normalizeNumber(consent?.consent_age),
     subjectId: experimentState.subjectId ?? firstRow.subject_id ?? null,
     completionCode: experimentState.completionCode ?? firstRow.completion_code ?? null,
     conditionId: experimentState.assignedCondition?.id ?? firstRow.condition_id ?? null,
@@ -371,6 +383,9 @@ function buildBaseRecord({
     phase_order: PHASE_ORDER[row.phase] ?? null,
     phase_trial_index: phaseCounts[row.phase],
     participant_id: meta.participantId,
+    attempt_id: meta.attemptId,
+    consent_gender: meta.consentGender,
+    consent_age: meta.consentAge,
     subject_id: meta.subjectId,
     completion_code: meta.completionCode,
     condition_id: meta.conditionId,
@@ -467,22 +482,36 @@ function buildWritingRecord(baseRecord, row, meta) {
   };
 }
 
-function buildConsentRecord(baseRecord, row) {
+function buildConsentRecord(rows, { participantId, attemptId }) {
+  const consentRows = rows.filter((row) => row.phase === "consent");
+  const [row] = consentRows;
+  const agreedCount = normalizeNumber(row?.consent_agreed_count);
+  if (
+    consentRows.length !== 1 ||
+    normalizeBoolean(row.consent_complete) !== true ||
+    typeof row.consent_signature !== "string" ||
+    !row.consent_signature.trim() ||
+    !row.consent_date ||
+    !Number.isInteger(agreedCount) ||
+    agreedCount < 1
+  ) {
+    throw new Error("有効な同意記録が1件必要です。");
+  }
   return {
-    ...baseRecord,
-    consent_date: row.consent_date ?? null,
-    consent_gender: row.consent_gender ?? null,
-    consent_age: normalizeNumber(row.consent_age),
-    consent_signature: row.consent_signature ?? null,
-    consent_agreed_count: normalizeNumber(row.consent_agreed_count),
-    consent_complete: normalizeBoolean(row.consent_complete),
+    participant_id: participantId,
+    attempt_id: attemptId,
+    trial_type: row.trial_type ?? null,
+    consent_date: row.consent_date,
+    consent_signature: row.consent_signature,
+    consent_agreed_count: agreedCount,
+    consent_complete: true,
   };
 }
 
 export function buildAnalysisRows(rows, experimentState = {}) {
   // フェーズごとの生データを、分析しやすい共通列のレコードへ変換します。
   const filteredRows = rows.filter((row) => ANALYSIS_PHASES.has(row.phase));
-  const meta = resolveMetaRows(filteredRows, experimentState);
+  const meta = resolveMetaRows(rows, experimentState);
   const selectedControlIds = meta.controlIds ?? [];
   const selectedPostSdIds = meta.postSdIds ?? [];
   const controlIdSet = new Set(selectedControlIds);
@@ -518,10 +547,6 @@ export function buildAnalysisRows(rows, experimentState = {}) {
       return buildWritingRecord(baseRecord, row, meta);
     }
 
-    if (row.phase === "consent") {
-      return buildConsentRecord(baseRecord, row);
-    }
-
     return baseRecord;
   });
 }
@@ -547,13 +572,38 @@ function escapeCsvValue(value) {
   return stringValue;
 }
 
-export function buildAnalysisCsv(rows, experimentState = {}) {
-  // DataPipe 送信用・ローカル保存用の CSV 文字列を生成します。
-  const analysisRows = buildAnalysisRows(rows, experimentState);
-  const header = ANALYSIS_CSV_COLUMNS.join(",");
-  const body = analysisRows
-    .map((row) => ANALYSIS_CSV_COLUMNS.map((column) => escapeCsvValue(row[column])).join(","))
+function serializeCsv(records, columns) {
+  const header = columns.join(",");
+  const body = records
+    .map((row) => columns.map((column) => escapeCsvValue(row[column])).join(","))
     .join("\n");
 
   return body ? `${header}\n${body}` : header;
+}
+
+export function buildSubmissionFiles(rows, experimentState = {}) {
+  const { participantId, attemptId } = experimentState;
+  if (![participantId, attemptId].every((id) => typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id))) {
+    throw new Error("参加者IDまたは実施IDが不正です。");
+  }
+  if (rows.some((row) =>
+    (row.participant_id != null && row.participant_id !== participantId) ||
+    (row.attempt_id != null && row.attempt_id !== attemptId)
+  )) {
+    throw new Error("異なる参加者IDまたは実施IDの記録が混在しています。");
+  }
+
+  const consentRecord = buildConsentRecord(rows, experimentState);
+  const analysisRows = buildAnalysisRows(rows, experimentState);
+  const suffix = `${participantId}_${attemptId}.csv`;
+  return {
+    consent: {
+      filename: `consent_${suffix}`,
+      csvData: serializeCsv([consentRecord], CONSENT_CSV_COLUMNS),
+    },
+    responses: {
+      filename: `responses_${suffix}`,
+      csvData: serializeCsv(analysisRows, ANALYSIS_CSV_COLUMNS),
+    },
+  };
 }

@@ -124,6 +124,8 @@ export function createWritingTrial({ state }) {
 
       applyWritingImageSize();
 
+      // jsPsych の入力欄への自動フォーカスで、横長の作品や教示の冒頭が隠れないようにする。
+      textarea.removeAttribute("autofocus");
       if (form && formSlot) {
         formSlot.appendChild(form);
       }
@@ -142,6 +144,10 @@ export function createWritingTrial({ state }) {
       nextButton.disabled = !testMode;
       textarea.addEventListener("input", updateCount);
       updateCount();
+      const reference = formSlot?.closest(".writing-reference-block");
+      requestAnimationFrame(() => {
+        if (reference?.isConnected) reference.scrollIntoView({ block: "start", behavior: "instant" });
+      });
     },
     on_finish: (data) => {
       // 分析で条件と刺激を追跡できるよう、文章とメタ情報を jsPsych data に残します。

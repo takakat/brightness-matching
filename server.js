@@ -7,6 +7,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT ?? 8080);
 
+const root = process.env.SERVE_DIST === "1" ? path.join(__dirname, "dist", "pages") : __dirname;
+
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
   ".gif": "image/gif",
@@ -32,7 +34,10 @@ function sendNotFound(res) {
 
 const server = http.createServer((req, res) => {
   const requestPath = resolveRequestPath(req.url);
-  const filePath = path.join(__dirname, requestPath);
+  if (!/^\/(?:index\.html|app\.js|runtime-config\.js|styles\.css|(?:logic|config|pages|assets)\/[\w./%-]+\.(?:js|jpg)|config\/invitations\.json)$/.test(requestPath)) {
+    return sendNotFound(res);
+  }
+  const filePath = path.join(root, requestPath);
   const extension = path.extname(filePath);
   const contentType = MIME_TYPES[extension] ?? "text/plain; charset=utf-8";
 
@@ -47,6 +52,6 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, "127.0.0.1", () => {
   console.log(`Server running at http://localhost:${PORT}`);
 });

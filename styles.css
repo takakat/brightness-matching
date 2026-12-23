@@ -579,3 +579,80 @@ textarea {
     padding: 22px;
   }
 }
+
+#assignment-error,
+#collection-paused {
+  max-width: 680px;
+  margin: 10vh auto;
+}
+
+.finish-card {
+  max-width: 820px;
+  text-align: left;
+}
+
+.finish-card h1 {
+  font-size: clamp(22px, 3vw, 30px);
+}
+
+.finish-card h2 {
+  font-size: 19px;
+}
+
+.report-code {
+  text-align: center;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-color);
+}
+
+.report-code strong {
+  display: block;
+  margin-top: 8px;
+  font: 700 clamp(20px, 4vw, 30px) monospace;
+  letter-spacing: 0.06em;
+  user-select: all;
+}
+
+.report-code.needs-check {
+  background: #fff1e9;
+  color: var(--danger-color);
+}
+
+.backups {
+  margin: 22px 0;
+}
+
+.file-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--border-color);
+}
+
+.file-row div {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.file-row code {
+  margin-top: 6px;
+  display: block;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.file-row .jspsych-btn {
+  background-color: var(--surface-color);
+  color: var(--accent-color);
+  border-color: currentColor;
+}
+
+.file-row .jspsych-btn:hover,
+.file-row .jspsych-btn:focus-visible {
+  background-color: var(--accent-soft);
+}

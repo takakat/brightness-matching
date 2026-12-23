@@ -4,10 +4,7 @@ const DEFAULT_DATAPIPE_CONFIG = {
   useConditionAssignment: false,
   saveData: false,
   experimentId: "",
-  osfProjectId: "",
-  osfDataComponentId: "",
-  conditionEndpoint: "https://pipe.jspsych.org/api/condition/",
-  dataEndpoint: "https://pipe.jspsych.org/api/data/",
+  timeoutMs: 20000,
 };
 
 const runtimeDataPipeConfig = globalThis.EXPERIMENT_RUNTIME?.dataPipe ?? {};
@@ -68,7 +65,7 @@ const INTRO_CONTENT = {
   ],
   notes: [
     "この版は画面構成と選定ロジックを確認するためのプロトタイプです。",
-    "DataPipe 経由で条件割り当てと CSV データ送信を行います。",
+    "実験条件は個別の参加用URLに対応しています。",
     "初期刺激数は 6 枚で、manifest の編集で後から増やせます。",
   ],
 };

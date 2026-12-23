@@ -14,6 +14,7 @@ const filesToCopy = [
   ".gitignore",
   ".nojekyll",
   "README.md",
+  "CROWDWORKS.md",
   "TEST_PRODUCTION.md",
   "app.js",
   "index.html",

@@ -1,1270 +1,404 @@
+// ローカル限定。招待、設定、CDN、DataPipe はナビゲーション前に差し替える。
 import assert from "node:assert/strict";
-import fs from "fs/promises";
-import path from "path";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer from "puppeteer";
+import { cdn, parseCsv } from "./tests/browser-fixtures.mjs";
+import { createInvitations } from "./scripts/invitations.mjs";
 
-import { EXPERIMENT_CONFIG } from "./config/experiment.js";
-import { getEnabledStimuli } from "./config/stimuli.js";
+const base = new URL(process.env.TEST_BASE_URL ?? "http://127.0.0.1:8080/");
+assert.ok(base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname) &&
+  !base.username && !base.password && !base.search && !base.hash,
+"TEST_BASE_URL must point to a local HTTP server (localhost or 127.0.0.1).");
 
-const BASE_URL = process.env.TEST_BASE_URL ?? "http://localhost:8080";
-const HEADLESS = process.env.HEADLESS !== "false";
-const DEFAULT_TIMEOUT_MS = Number(process.env.TEST_TIMEOUT_MS ?? 30000);
-const MATCHING_TIMEOUT_MS = Number(process.env.MATCHING_TIMEOUT_MS ?? 60000);
-const DOWNLOAD_TIMEOUT_MS = Number(process.env.DOWNLOAD_TIMEOUT_MS ?? 30000);
-const POLL_INTERVAL_MS = 250;
-const SAVE_MODE = process.env.TEST_SAVE_MODE ?? "download";
-const ASSIGNMENT_COVERAGE = process.env.TEST_ASSIGNMENT_COVERAGE ?? "matrix";
-// 2:1:1 割り当てでは各統制群が 25% と稀になるため、all_conditions カバレッジで
-// 全条件を観測できるよう既定の試行上限を引き上げています（環境変数で上書き可）。
-const TEST_MAX_RUNS = Number(process.env.TEST_MAX_RUNS ?? 18);
-const TEST_PARTICIPANT_PREFIX = process.env.TEST_PARTICIPANT_PREFIX ?? "test";
-const SCREENSHOTS_ENABLED = process.env.SCREENSHOTS === "true";
-const ATTENTION_MODE = process.env.TEST_ATTENTION_MODE ?? "pass";
-const MATCHING_INPUT_MODE = process.env.TEST_MATCHING_INPUT_MODE ?? "auto";
-const CLEAN_LIVE_RESULTS = process.env.TEST_CLEAN_LIVE_RESULTS !== "false";
-const KNOWN_CONDITION_IDS = [
-  "counter_attitudinal",
-  "objective_description_control",
-  "irrelevant_control",
-];
-const RESULTS_TIMESTAMP = new Date().toISOString().replace(/[:.]/g, "-");
-
-const liveResultDirectory = path.resolve("test-results", `live-production-${RESULTS_TIMESTAMP}`);
-const defaultDownloadDirectory =
-  SAVE_MODE === "datapipe" || SCREENSHOTS_ENABLED
-    ? liveResultDirectory
-    : path.resolve("test-results");
-const screenshotDirectory = path.join(liveResultDirectory, "screenshots");
-const csvEvidenceDirectory = path.join(liveResultDirectory, "csv");
-
-function sleep(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-function logStep(message) {
-  console.log(`\n== ${message} ==`);
-}
-
-function logInfo(message) {
-  console.log(`[info] ${message}`);
-}
-
-function assertCondition(condition, message) {
-  if (!condition) {
-    throw new Error(message);
-  }
-}
-
-function buildStimulusId(sequenceNumber) {
-  return `stimulus_${String(sequenceNumber).padStart(3, "0")}`;
-}
-
-function buildStimulusRange(start, end) {
-  const ids = [];
-  const step = start <= end ? 1 : -1;
-
-  for (let index = start; step > 0 ? index <= end : index >= end; index += step) {
-    ids.push(buildStimulusId(index));
-  }
-
-  return ids;
-}
-
-function buildControlStimulusIds(startSequenceNumber) {
-  return Array.from(
-    { length: EXPERIMENT_CONFIG.controlStimulusCount },
-    (_, index) => buildStimulusId(startSequenceNumber + index)
-  );
-}
-
-function buildAscendingSelection(conditionId) {
-  const writingIsIrrelevantControl = conditionId === "irrelevant_control";
-  return {
-    targetId: buildStimulusId(20),
-    controlIds: buildControlStimulusIds(16).reverse(),
-    postSdIds: buildStimulusRange(20, 11),
-    writingStimulusId: writingIsIrrelevantControl ? buildStimulusId(1) : buildStimulusId(20),
-    writingTaskStimulusRole: writingIsIrrelevantControl ? "non_target" : "target",
-    writingAnalysisRole: writingIsIrrelevantControl ? "prototype_only" : "target",
-    targetPreSdRank: "1",
-    writingPreSdRank: writingIsIrrelevantControl ? "20" : "1",
-  };
-}
-
-function buildExpectedCounts() {
-  const enabledStimuli = getEnabledStimuli(EXPERIMENT_CONFIG.prototypeStimulusCount);
-  const preSd = enabledStimuli.length;
-  const matching =
-    (1 + EXPERIMENT_CONFIG.controlStimulusCount) * EXPERIMENT_CONFIG.matching.trialsPerArtwork;
-
-  return {
-    preSd,
-    preMatching: matching,
-    postMatching: matching,
-    writing: 1,
-    postSd: Math.min(EXPERIMENT_CONFIG.postSdLowScoreCount, preSd),
-  };
-}
-
-const TEST_MATRIX = [
-  {
-    conditionId: "counter_attitudinal",
-    scenarioId: "strict_ascending",
-    expectedSelection: buildAscendingSelection("counter_attitudinal"),
+const { manifest, records } = createInvitations({ baseUrl: base.href, perGroup: 1, test: true });
+// 本番相当の1件にも、毎回このプロセスでのみ有効な招待とダミーの送信先を使う。
+const participantInvites = createInvitations({ baseUrl: base.href, perGroup: 1, test: false });
+const scenarios = {
+  counter_attitudinal: "strict_ascending",
+  objective_description_control: "tie_blocks",
+  irrelevant_control: "flat_mid",
+};
+assert.deepEqual(records.map((r) => r.conditionId).sort(), Object.keys(scenarios).sort());
+const runtime = {
+  allowTestMode: true,
+  dataPipe: {
+    environmentName: "test", useConditionAssignment: false, saveData: true,
+    experimentId: "LOCAL_TEST_ONLY", timeoutMs: 1500,
   },
-  {
-    conditionId: "objective_description_control",
-    scenarioId: "tie_blocks",
-    expectedSelection: {
-      targetId: buildStimulusId(1),
-      controlIds: buildControlStimulusIds(2),
-      postSdIds: buildStimulusRange(1, 10),
-      writingStimulusId: buildStimulusId(1),
-      writingTaskStimulusRole: "target",
-      writingAnalysisRole: "target",
-    },
-  },
-  {
-    conditionId: "irrelevant_control",
-    scenarioId: "flat_mid",
-    expectedSelection: {
-      targetId: buildStimulusId(1),
-      controlIds: buildControlStimulusIds(2),
-      postSdIds: buildStimulusRange(1, 10),
-      writingStimulusId: buildStimulusId(20),
-      writingTaskStimulusRole: "non_target",
-      writingAnalysisRole: "prototype_only",
-    },
-  },
-];
+};
+const participantRuntime = {
+  allowTestMode: false,
+  dataPipe: { ...runtime.dataPipe, environmentName: "production" },
+};
+const essay = 'ダミー回答, "引用符" と改行を含む。\n' + "テスト用の文章です。".repeat(16);
+const status = { 201: "stored", 202: "queued", 400: "failed", offline: "unknown", timeout: "unknown" };
 
-function getDefaultExpectedSelection(conditionId, scenarioId = "flat_mid") {
-  const knownDefinition = TEST_MATRIX.find(
-    (definition) =>
-      definition.conditionId === conditionId && definition.scenarioId === scenarioId
-  );
-
-  if (knownDefinition) {
-    return knownDefinition.expectedSelection;
+async function intercept(request, test, uploads) {
+  const url = new URL(request.url());
+  const method = request.method();
+  // 唯一の実通信は指定したローカルサーバーへの GET。転送先も個別に検査する。
+  if (method === "GET" && url.origin === base.origin && url.protocol === "http:") {
+    if (url.pathname.endsWith("/runtime-config.js")) {
+      return request.respond({
+        contentType: "application/javascript",
+        body: "globalThis.EXPERIMENT_RUNTIME = " + JSON.stringify(test.manual ? participantRuntime : runtime) + ";",
+      });
+    }
+    if (url.pathname.endsWith("/config/invitations.json")) {
+      const entries = test.manual ? participantInvites.manifest : manifest;
+      return request.respond({ contentType: "application/json", body: JSON.stringify(entries) });
+    }
+    return request.continue();
   }
+  if (method === "GET" && cdn.has(url.href)) return request.respond(cdn.get(url.href));
+  if (method === "GET" && ["blob:", "data:"].includes(url.protocol)) return request.continue();
 
-  if (scenarioId === "strict_ascending") {
-    return buildAscendingSelection(conditionId);
-  }
-
-  const writingIsIrrelevantControl = conditionId === "irrelevant_control";
-  return {
-    targetId: buildStimulusId(1),
-    controlIds: buildControlStimulusIds(2),
-    postSdIds: buildStimulusRange(1, 10),
-    writingStimulusId: writingIsIrrelevantControl ? buildStimulusId(20) : buildStimulusId(1),
-    writingTaskStimulusRole: writingIsIrrelevantControl ? "non_target" : "target",
-    writingAnalysisRole: writingIsIrrelevantControl ? "prototype_only" : "target",
+  assert.equal(url.href, "https://pipe.jspsych.org/api/data/", "Unexpected request to " + url.origin);
+  const headers = {
+    "access-control-allow-origin": base.origin,
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers": "content-type",
   };
-}
-
-function buildScenarioDefinition({
-  conditionId,
-  scenarioId = "flat_mid",
-  participantId = null,
-  runNumber = null,
-  attentionMode = null,
-} = {}) {
-  const resolvedConditionId = conditionId ?? "pending_assignment";
-  return {
-    conditionId: resolvedConditionId,
-    scenarioId,
-    participantId,
-    runNumber,
-    attentionMode: attentionMode ?? "pass",
-    expectedSelection: getDefaultExpectedSelection(resolvedConditionId, scenarioId),
-  };
-}
-
-function resolveScenarioDefinitions() {
-  if (ASSIGNMENT_COVERAGE === "all_conditions") {
-    return [];
-  }
-
-  if (!process.env.TEST_SCENARIO && !process.env.TEST_CONDITION) {
-    return TEST_MATRIX;
-  }
-
-  const conditionId = process.env.TEST_CONDITION ?? "counter_attitudinal";
-  const scenarioId = process.env.TEST_SCENARIO ?? "flat_mid";
-  const knownDefinition = TEST_MATRIX.find(
-    (definition) =>
-      definition.conditionId === conditionId && definition.scenarioId === scenarioId
-  );
-
-  return [
-    knownDefinition ?? buildScenarioDefinition({
-      conditionId,
-      scenarioId,
-    }),
-  ];
-}
-
-function formatScenario(definition) {
-  const participantSuffix = definition.participantId ? ` / ${definition.participantId}` : "";
-  return `${definition.conditionId} / ${definition.scenarioId}${participantSuffix}`;
-}
-
-function buildScenarioUrl(definition) {
-  const url = new URL(BASE_URL);
-  url.searchParams.set("test", "true");
-  if (SAVE_MODE === "download") {
-    url.searchParams.set("save", "download");
-  }
-  if (definition.conditionId && definition.conditionId !== "pending_assignment") {
-    url.searchParams.set("condition", definition.conditionId);
-  }
-  if (definition.participantId) {
-    url.searchParams.set("participant_id", definition.participantId);
-  }
-  url.searchParams.set("testScenario", definition.scenarioId);
-  return url.toString();
-}
-
-function formatRunNumber(runNumber) {
-  return String(runNumber).padStart(3, "0");
-}
-
-function buildParticipantId(runNumber) {
-  return `${TEST_PARTICIPANT_PREFIX}-${formatRunNumber(runNumber)}`;
-}
-
-function resolveAttentionModeForRun(runNumber) {
-  if (ATTENTION_MODE === "mixed") {
-    return runNumber % 2 === 0 ? "pass" : "fail";
-  }
-
-  return ATTENTION_MODE === "fail" ? "fail" : "pass";
-}
-
-function sanitizePathPart(value) {
-  return String(value ?? "unknown")
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 100) || "unknown";
-}
-
-async function captureStep(page, definition, stepName) {
-  if (!SCREENSHOTS_ENABLED) {
-    return null;
-  }
-
-  await fs.mkdir(screenshotDirectory, { recursive: true });
-  const participant = sanitizePathPart(definition.participantId ?? "no-participant");
-  const scenario = sanitizePathPart(`${definition.conditionId}-${definition.scenarioId}`);
-  const step = sanitizePathPart(stepName);
-  const screenshotPath = path.join(screenshotDirectory, `${participant}-${scenario}-${step}.png`);
-  await page.screenshot({ path: screenshotPath, fullPage: true });
-  logInfo(`screenshot: ${screenshotPath}`);
-  return screenshotPath;
-}
-
-async function configureDownloads(browser, page, downloadDirectory) {
-  try {
-    await browser.defaultBrowserContext().setDownloadBehavior({
-      policy: "allow",
-      downloadPath: downloadDirectory,
-    });
-    return;
-  } catch (error) {
-    logInfo(`default browser context download setup failed, using CDP fallback: ${error.message}`);
-  }
-
-  const session = await page.target().createCDPSession();
-  await session.send("Page.setDownloadBehavior", {
-    behavior: "allow",
-    downloadPath: downloadDirectory,
+  if (method === "OPTIONS") return request.respond({ status: 204, headers });
+  assert.equal(method, "POST");
+  assert.ok(test.record, "Invalid invitation initiated a submission");
+  const body = JSON.parse(request.postData() ?? await request.fetchPostData());
+  assert.equal(body.experimentID, runtime.dataPipe.experimentId);
+  assert.deepEqual(Object.keys(body).sort(), ["data", "experimentID", "filename"]);
+  const kind = body.filename.split("_")[0];
+  assert.ok(["consent", "responses"].includes(kind));
+  assert.ok(!uploads.has(kind), "Duplicate upload: " + kind);
+  uploads.set(kind, body);
+  const outcome = test[kind];
+  if (outcome === "offline") return request.abort("internetdisconnected");
+  if (outcome === "timeout") return; // AbortController でアプリ自身が中止するまで保留。
+  return request.respond({
+    status: outcome, headers, contentType: "application/json",
+    body: JSON.stringify(outcome === 400 ? { error: "INVALID_DATA" } : { message: "OK" }),
   });
 }
 
-async function verifyRuntimeConfigForDataPipe() {
-  if (SAVE_MODE !== "datapipe") {
-    return;
-  }
-
-  const runtimeConfigUrl = new URL("runtime-config.js", BASE_URL).toString();
-  logStep("Runtime DataPipe config check");
-  logInfo(`runtime config: ${runtimeConfigUrl}`);
-
-  const response = await fetch(runtimeConfigUrl);
-  assertCondition(response.ok, `Unable to fetch runtime-config.js: ${response.status}`);
-
-  const runtimeConfigText = await response.text();
-  const requiredSnippets = [
-    'environmentName: "production"',
-    "useConditionAssignment: true",
-    "saveData: true",
-  ];
-
-  for (const snippet of requiredSnippets) {
-    assertCondition(
-      runtimeConfigText.includes(snippet),
-      `runtime-config.js did not include required setting: ${snippet}`
+// DOM から通常と同じ入力とボタン操作をする。マッチングは1段階調整し、各試行を1回だけ送る。
+async function completeTrials(page, manualInput = false) {
+  await page.waitForFunction((writing, manual) => {
+    if (document.querySelector(".finish-card")) return manual || Boolean(window.dataPipeSaveResult);
+    const button = document.querySelector(
+      "#consent-submit-button, #jspsych-survey-likert-next, #jspsych-survey-text-next, " +
+      "#jspsych-html-button-response-btngroup button"
     );
-  }
-}
-
-async function cleanPreviousLiveResults() {
-  if (!CLEAN_LIVE_RESULTS || (SAVE_MODE !== "datapipe" && !SCREENSHOTS_ENABLED)) {
-    return;
-  }
-
-  const resultsRoot = path.resolve("test-results");
-  const entries = await fs.readdir(resultsRoot, { withFileTypes: true }).catch(() => []);
-  const liveResultEntries = entries.filter(
-    (entry) => entry.isDirectory() && entry.name.startsWith("live-production-")
-  );
-
-  for (const entry of liveResultEntries) {
-    const targetPath = path.join(resultsRoot, entry.name);
-    if (path.resolve(targetPath) === path.resolve(liveResultDirectory)) {
-      continue;
-    }
-
-    await fs.rm(targetPath, { recursive: true, force: true });
-    logInfo(`removed old live result directory: ${targetPath}`);
-  }
-}
-
-async function installJsPsychCapture(page) {
-  await page.evaluateOnNewDocument(() => {
-    let wrappedInitJsPsych = null;
-
-    function wrapInitJsPsych(candidate) {
-      if (typeof candidate !== "function") {
-        return candidate;
-      }
-
-      if (candidate.__testWrappedInitJsPsych) {
-        return candidate;
-      }
-
-      const wrapped = function (...args) {
-        const instance = candidate.apply(this, args);
-        window.__testJsPsych = instance;
-        return instance;
-      };
-
-      wrapped.__testWrappedInitJsPsych = true;
-      return wrapped;
-    }
-
-    Object.defineProperty(window, "initJsPsych", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        return wrappedInitJsPsych;
-      },
-      set(value) {
-        wrappedInitJsPsych = wrapInitJsPsych(value);
-      },
-    });
-  });
-}
-
-async function waitForJsPsychReady(page) {
-  await page.waitForFunction(
-    () => Boolean(window.__testJsPsych) && document.querySelector("button"),
-    { timeout: DEFAULT_TIMEOUT_MS }
-  );
-}
-
-async function getPhaseCount(page, phaseName) {
-  return page.evaluate((phase) => {
-    return window.__testJsPsych?.data?.get().filter({ phase }).count() ?? 0;
-  }, phaseName);
-}
-
-async function getSelectionDebug(page) {
-  return page.evaluate(() => window.selectionDebug ?? null);
-}
-
-async function getConditionAssignmentDebug(page) {
-  return page.evaluate(() => window.conditionAssignmentDebug ?? null);
-}
-
-async function waitForPhaseCount(page, phaseName, minimumCount, timeoutMs) {
-  await page.waitForFunction(
-    (phase, targetCount) => {
-      return (window.__testJsPsych?.data?.get().filter({ phase }).count() ?? 0) >= targetCount;
-    },
-    { timeout: timeoutMs },
-    phaseName,
-    minimumCount
-  );
-}
-
-async function waitForVisibleRadioPage(page) {
-  await page.waitForFunction(
-    () => {
-      return Array.from(document.querySelectorAll("input[type='radio']")).some(
-        (element) => element.offsetParent !== null
-      );
-    },
-    { timeout: DEFAULT_TIMEOUT_MS }
-  );
-}
-
-async function clickEnabledButton(
-  page,
-  selector = "button, input[type='button'], input[type='submit']"
-) {
-  const clickedButton = await page.evaluate((buttonSelector) => {
-    const buttons = Array.from(document.querySelectorAll(buttonSelector)).filter((button) => {
-      return !button.disabled && button.offsetParent !== null;
-    });
-
-    const button = buttons[buttons.length - 1];
-    if (!button) {
-      return null;
-    }
-
-    button.click();
-    return {
-      id: button.id || null,
-      text: button.textContent?.trim() || null,
-    };
-  }, selector);
-
-  assertCondition(clickedButton, `No enabled button found for selector: ${selector}`);
-  return clickedButton;
-}
-
-async function runIntro(page, scenarioLabel) {
-  logStep(`${scenarioLabel}: Intro`);
-  const consentAlreadyVisible = await page.$("[data-consent-index]");
-  if (consentAlreadyVisible) {
-    logInfo(`${scenarioLabel}: consent is already visible; skipping intro click`);
-    return;
-  }
-
-  await clickEnabledButton(page, "button");
-  await page.waitForSelector("[data-consent-index]", { timeout: DEFAULT_TIMEOUT_MS });
-}
-
-async function runConsent(page, scenarioLabel) {
-  logStep(`${scenarioLabel}: Consent`);
-
-  await page.waitForSelector("[data-consent-index]", { timeout: DEFAULT_TIMEOUT_MS });
-  const consentState = await page.evaluate(() => {
-    const checkboxes = Array.from(document.querySelectorAll("[data-consent-index]"));
-    for (const checkbox of checkboxes) {
-      if (!checkbox.checked) {
-        checkbox.click();
+    if (!button || button.dataset.clicked) return false;
+    const radios = document.querySelectorAll("input[type=radio]");
+    if (manual && radios.length) {
+      if ([...radios].some((r) => r.checked)) throw new Error("SD answers were preselected");
+      for (const radio of radios) {
+        if (radio.value === "10") radio.click();
       }
     }
-
-    const signatureInput = document.getElementById("consent-signature-input");
-    if (signatureInput && !signatureInput.value.trim()) {
-      signatureInput.value = "Test User";
-      signatureInput.dispatchEvent(new Event("input", { bubbles: true }));
+    if (radios.length && new Set([...radios].map((r) => r.name)).size !==
+        document.querySelectorAll("input[type=radio]:checked").length) return false;
+    if (document.querySelector(".matching-shell")) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     }
-
-    return {
-      checklistCount: checkboxes.length,
-      signature: signatureInput?.value ?? "",
-    };
-  });
-
-  assertCondition(consentState.checklistCount > 0, "Consent checklist did not render.");
-  assertCondition(Boolean(consentState.signature.trim()), "Consent signature was empty.");
-
-  await clickEnabledButton(page, "button");
-  await waitForVisibleRadioPage(page);
-}
-
-async function answerCurrentSdPage(page, attentionMode) {
-  await sleep(150);
-
-  return page.evaluate((attentionMode) => {
-    const radios = Array.from(document.querySelectorAll("input[type='radio']"));
-    const groupedInputs = new Map();
-
-    for (const radio of radios) {
-      if (!groupedInputs.has(radio.name)) {
-        groupedInputs.set(radio.name, []);
-      }
-      groupedInputs.get(radio.name).push(radio);
-    }
-
-    let attentionOverrideApplied = false;
-    if (attentionMode === "fail" && groupedInputs.size > 16) {
-      const lastInputGroup = Array.from(groupedInputs.values()).at(-1);
-      const selectedWrongInput =
-        lastInputGroup?.find((input) => input.value !== "10") ?? lastInputGroup?.[0];
-
-      if (selectedWrongInput) {
-        selectedWrongInput.checked = true;
-        selectedWrongInput.dispatchEvent(new Event("input", { bubbles: true }));
-        selectedWrongInput.dispatchEvent(new Event("change", { bubbles: true }));
-        attentionOverrideApplied = true;
-      }
-    }
-
-    let checkedGroupCount = 0;
-    for (const inputs of groupedInputs.values()) {
-      if (inputs.some((input) => input.checked)) {
-        checkedGroupCount += 1;
-      }
-    }
-
-    return {
-      groupCount: groupedInputs.size,
-      checkedGroupCount,
-      attentionOverrideApplied,
-    };
-  }, attentionMode);
-}
-
-async function runSdLoop(page, phaseName, expectedCount, scenarioLabel, attentionMode = "pass") {
-  logStep(`${scenarioLabel}: SD loop (${phaseName})`);
-
-  let completedCount = await getPhaseCount(page, phaseName);
-  while (completedCount < expectedCount) {
-    await waitForVisibleRadioPage(page);
-
-    const sdState = await answerCurrentSdPage(page, attentionMode);
-    assertCondition(sdState.groupCount > 0, `${phaseName} rendered no questions.`);
-    assertCondition(
-      sdState.groupCount === sdState.checkedGroupCount,
-      `${phaseName} did not preload all radio groups.`
-    );
-
-    await clickEnabledButton(page);
-    await waitForPhaseCount(page, phaseName, completedCount + 1, DEFAULT_TIMEOUT_MS);
-
-    completedCount = await getPhaseCount(page, phaseName);
-    logInfo(`${scenarioLabel}: ${phaseName} ${completedCount}/${expectedCount}`);
-  }
-}
-
-async function waitForMatchingToComplete(page, phaseName, expectedCount, nextSelector, scenarioLabel) {
-  logStep(`${scenarioLabel}: Matching loop (${phaseName})`);
-
-  let completedCount = await getPhaseCount(page, phaseName);
-  while (completedCount < expectedCount) {
-    if (MATCHING_INPUT_MODE === "adjusted") {
-      await page.waitForSelector(".matching-shell", { timeout: DEFAULT_TIMEOUT_MS });
-      await page.keyboard.press("KeyD");
-      await page.keyboard.press("KeyD");
-      await page.keyboard.press("KeyA");
-    }
-
-    await waitForPhaseCount(page, phaseName, completedCount + 1, MATCHING_TIMEOUT_MS);
-    completedCount = await getPhaseCount(page, phaseName);
-    logInfo(`${scenarioLabel}: ${phaseName} ${completedCount}/${expectedCount}`);
-  }
-
-  await page.waitForSelector(nextSelector, { timeout: DEFAULT_TIMEOUT_MS });
-}
-
-async function runWriting(page, scenarioLabel) {
-  logStep(`${scenarioLabel}: Writing`);
-
-  await page.waitForSelector("textarea", { timeout: DEFAULT_TIMEOUT_MS });
-  const writingState = await page.evaluate((minimumCharacters) => {
     const textarea = document.querySelector("textarea");
-    const nextButton = document.getElementById("jspsych-survey-text-next");
-
-    if (!textarea || !nextButton) {
-      return null;
-    }
-
-    const countCharacters = (value) => value.replace(/\s+/g, "").length;
-    let currentText = textarea.value ?? "";
-
-    if (countCharacters(currentText) < minimumCharacters) {
-      const filler = "Automatedwritingresponseforendtoendvalidation";
-      while (countCharacters(currentText) < minimumCharacters) {
-        currentText += filler;
-      }
-
-      textarea.value = currentText;
+    if (textarea) {
+      if (manual && (textarea.value || !button.disabled)) throw new Error("Writing trial was prefilled or unlocked");
+      textarea.value = writing;
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     }
-
-    return {
-      charCount: countCharacters(textarea.value ?? ""),
-      buttonDisabled: nextButton.disabled,
-    };
-  }, EXPERIMENT_CONFIG.writingMinCharacters);
-
-  assertCondition(writingState, "Writing page did not render correctly.");
-  assertCondition(
-    writingState.charCount >= EXPERIMENT_CONFIG.writingMinCharacters,
-    `Writing page did not reach minimum character count: ${writingState.charCount}.`
-  );
-  assertCondition(!writingState.buttonDisabled, "Writing next button remained disabled.");
-
-  await clickEnabledButton(page, "#jspsych-survey-text-next");
-  await page.waitForSelector(".matching-shell", { timeout: DEFAULT_TIMEOUT_MS });
+    if (button.disabled) return false;
+    button.dataset.clicked = "true";
+    button.click();
+    return false;
+  }, { polling: 20, timeout: 40000 }, essay, manualInput);
 }
 
-async function waitForDataSaveResult(page, scenarioLabel) {
-  logStep(`${scenarioLabel}: Data save`);
-
-  await page.waitForFunction(() => Boolean(window.dataPipeSaveResult), {
-    timeout: DOWNLOAD_TIMEOUT_MS,
-  });
-  await page.waitForSelector(".finish-card", { timeout: DEFAULT_TIMEOUT_MS });
-}
-
-async function listCsvFiles(downloadDirectory) {
-  const entries = await fs.readdir(downloadDirectory, { withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".csv"))
-    .map((entry) => path.join(downloadDirectory, entry.name));
-}
-
-async function waitForDownloadFile(downloadDirectory, knownFiles = new Set(), expectedFilename = null) {
-  const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-
-  while (Date.now() < deadline) {
-    const csvFiles = await listCsvFiles(downloadDirectory);
-
-    for (const csvFile of csvFiles) {
-      const basename = path.basename(csvFile);
-      if (expectedFilename && basename !== expectedFilename) {
-        continue;
-      }
-
-      if (!expectedFilename && knownFiles.has(csvFile)) {
-        continue;
-      }
-
-      const stats = await fs.stat(csvFile);
-      if (stats.size > 0) {
-        return csvFile;
-      }
-    }
-
-    await sleep(POLL_INTERVAL_MS);
+function checkCsv(uploads, record) {
+  assert.deepEqual([...uploads.keys()].sort(), ["consent", "responses"]);
+  const consentRows = parseCsv(uploads.get("consent").data);
+  const rows = parseCsv(uploads.get("responses").data);
+  assert.equal(consentRows.length, 1);
+  const [consent] = consentRows;
+  assert.equal(consent.consent_signature, "Test User");
+  assert.ok(consent.consent_date);
+  assert.equal(consent.consent_agreed_count, "6");
+  assert.equal(consent.consent_complete, "true");
+  assert.equal(consent.participant_id, record.participantId);
+  assert.match(consent.attempt_id, /^[A-Za-z0-9_-]+$/);
+  assert.ok(!Object.hasOwn(consent, "completion_code") && !Object.hasOwn(consent, "essay"));
+  assert.doesNotMatch(uploads.get("responses").data, /Test User|consent_signature/);
+  for (const [kind, upload] of uploads) {
+    assert.equal(upload.filename, [kind, record.participantId, consent.attempt_id].join("_") + ".csv");
+    assert.ok(!upload.data.includes(record.token));
   }
-
-  throw new Error(`No CSV download was found in ${downloadDirectory}.`);
-}
-
-async function collectFinalResult(page) {
-  return page.evaluate(() => {
-    const rows = window.__testJsPsych?.data?.get().values() ?? [];
-    const phaseCounts = rows.reduce((counts, row) => {
-      if (row.phase) {
-        counts[row.phase] = (counts[row.phase] ?? 0) + 1;
-      }
-      return counts;
-    }, {});
-
-    return {
-      dataPipeSaveResult: window.dataPipeSaveResult ?? null,
-      dataPipeUploadSummary: window.dataPipeUploadSummary ?? null,
-      conditionAssignmentDebug: window.conditionAssignmentDebug ?? null,
-      experimentState: window.experimentState ?? null,
-      selectionDebug: window.selectionDebug ?? null,
-      phaseCounts,
-      rows,
-    };
-  });
-}
-
-function parseCsv(text) {
-  const rows = [];
-  let currentField = "";
-  let currentRow = [];
-  let insideQuotes = false;
-
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    const nextCharacter = text[index + 1];
-
-    if (insideQuotes) {
-      if (character === '"' && nextCharacter === '"') {
-        currentField += '"';
-        index += 1;
-      } else if (character === '"') {
-        insideQuotes = false;
-      } else {
-        currentField += character;
-      }
-      continue;
-    }
-
-    if (character === '"') {
-      insideQuotes = true;
-      continue;
-    }
-
-    if (character === ",") {
-      currentRow.push(currentField);
-      currentField = "";
-      continue;
-    }
-
-    if (character === "\n") {
-      currentRow.push(currentField);
-      rows.push(currentRow);
-      currentField = "";
-      currentRow = [];
-      continue;
-    }
-
-    if (character !== "\r") {
-      currentField += character;
+  assert.equal(rows.length, 71);
+  const phases = { pre_sd: 20, pre_matching: 20, writing: 1, post_matching: 20, post_sd: 10 };
+  assert.deepEqual(rows.map((r) => r.phase), Object.entries(phases).flatMap(([name, n]) => Array(n).fill(name)));
+  const code = rows[0].completion_code;
+  assert.ok(code && !uploads.get("consent").data.includes(code));
+  for (const row of rows) {
+    assert.equal(row.participant_id, record.participantId);
+    assert.equal(row.attempt_id, consent.attempt_id);
+    assert.equal(row.condition_id, record.conditionId);
+    assert.equal(row.condition_index, String(record.conditionIndex));
+    assert.equal(row.completion_code, code);
+    assert.equal(row.consent_age, "30");
+    assert.equal(row.consent_gender, "prefer_not_to_say");
+    if (row.phase.endsWith("_matching")) {
+      assert.equal(Number(row.matching_adjustment_count), 1);
+      assert.equal(Number(row.matching_delta_from_initial), 1);
+      assert.equal(Number(row.matching_value), Number(row.matching_initial_value) + 1);
     }
   }
+  const checks = rows.filter((r) => r.attention_check_present === "true");
+  assert.equal(checks.length, 5);
+  assert.ok(checks.every((r) => r.attention_check_passed === "true"));
+  const writing = rows.find((r) => r.phase === "writing");
+  assert.equal(writing.essay, essay);
+  const other = record.conditionId === "irrelevant_control";
+  const target = record.conditionId === "counter_attitudinal" ? "stimulus_020" : "stimulus_001";
+  assert.equal(writing.selected_target_stimulus_id, target);
+  assert.equal(writing.stimulus_id, other ? "stimulus_020" : target);
+  assert.equal(writing.writing_task_stimulus_role, other ? "non_target" : "target");
+  return code;
+}
 
-  if (currentField.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentField);
-    rows.push(currentRow);
+async function checkDownload(directory, upload, completed) {
+  const file = path.join(directory, upload.filename);
+  const deadline = Date.now() + 8000;
+  // Chrome が一時ファイルを確定した後で内容を照合する。
+  while (Date.now() < deadline && !completed.length) await sleep(50);
+  assert.equal(completed.shift(), upload.filename, "Unexpected or missing download");
+  assert.deepEqual(await fs.readdir(directory), [upload.filename], "Expected exactly one download");
+  const bytes = await fs.readFile(file, "utf8");
+  assert.ok(bytes.replace(/^\uFEFF/, "") === upload.data.replace(/^\uFEFF/, ""), "Incomplete or altered CSV");
+  await fs.unlink(file); // 再保存による自動連番を防ぐ。今回生成したテスト用ファイルのみ。
+}
+
+async function checkFinish(page, test, uploads, directory, completed) {
+  const view = await page.evaluate(() => ({
+    save: window.dataPipeSaveResult,
+    code: document.querySelector("#completion-code")?.innerText.trim() ?? null,
+    support: document.querySelector("#support-code")?.innerText.trim() ?? null,
+    consentButton: Boolean(document.querySelector("button#download-consent")),
+    labelsVisible: Array.from(document.querySelectorAll(".backups button")).every(button => {
+      const style = getComputedStyle(button);
+      return button.innerText.trim() && style.color !== style.backgroundColor;
+    }),
+    text: document.body.innerText,
+  }));
+  const accepted = [test.consent, test.responses].every((outcome) => [201, 202].includes(outcome));
+  assert.ok(view.labelsVisible, "Backup buttons must be readable");
+  assert.equal(view.save.status, accepted ? "saved" : "error");
+  const code = checkCsv(uploads, test.record);
+  for (const [kind, body] of uploads) {
+    assert.equal(view.save.files[kind].filename, body.filename);
+    assert.equal(view.save.files[kind].status, status[test[kind]]);
   }
-
-  const [header = [], ...body] = rows;
-  return body
-    .filter((row) => row.length > 1 || row[0] !== "")
-    .map((row) => Object.fromEntries(header.map((column, index) => [column, row[index] ?? ""])));
-}
-
-async function readCsvRecords(csvPath) {
-  const csvText = await fs.readFile(csvPath, "utf8");
-  return parseCsv(csvText);
-}
-
-async function preserveCsvEvidence(csvPath) {
-  if (!csvPath || path.resolve(path.dirname(csvPath)) !== path.resolve(liveResultDirectory)) {
-    return csvPath;
-  }
-
-  await fs.mkdir(csvEvidenceDirectory, { recursive: true });
-  const evidencePath = path.join(csvEvidenceDirectory, path.basename(csvPath));
-  await fs.copyFile(csvPath, evidencePath);
-  return evidencePath;
-}
-
-function buildPhaseCountsFromCsv(records) {
-  return records.reduce((counts, row) => {
-    const phase = row.phase;
-    counts[phase] = (counts[phase] ?? 0) + 1;
-    return counts;
-  }, {});
-}
-
-function buildExpectedAnalysisRowCount(expectedCounts) {
-  return (
-    1 +
-    expectedCounts.preSd +
-    expectedCounts.preMatching +
-    expectedCounts.writing +
-    expectedCounts.postMatching +
-    expectedCounts.postSd
-  );
-}
-
-function summarizeAttentionChecks(records) {
-  const attentionRows = records.filter((row) => row.attention_check_present === "true");
-  const failedRows = attentionRows.filter((row) => row.attention_check_passed !== "true");
-  const passedRows = attentionRows.filter((row) => row.attention_check_passed === "true");
-
-  return {
-    total: attentionRows.length,
-    passed: passedRows.length,
-    failed: failedRows.length,
-  };
-}
-
-function assertRequiredConsentFields(consentRow, scenarioLabel) {
-  assertCondition(consentRow, `${scenarioLabel}: consent row was missing.`);
-  for (const field of ["consent_signature", "consent_date", "consent_gender", "consent_age"]) {
-    assertCondition(
-      Boolean(String(consentRow[field] ?? "").trim()),
-      `${scenarioLabel}: ${field} was missing.`
-    );
-  }
-}
-
-function assertMatchingRows(records, expectedCounts, scenarioLabel) {
-  const matchingRows = records.filter(
-    (row) => row.phase === "pre_matching" || row.phase === "post_matching"
-  );
-  assert.equal(
-    matchingRows.length,
-    expectedCounts.preMatching + expectedCounts.postMatching,
-    `${scenarioLabel}: unexpected matching row count.`
-  );
-
-  for (const row of matchingRows) {
-    const initialValue = Number(row.matching_initial_value);
-    const matchingValue = Number(row.matching_value);
-    const deltaFromInitial = Number(row.matching_delta_from_initial);
-    const adjustmentCount = Number(row.matching_adjustment_count);
-
-    assertCondition(Number.isFinite(initialValue), `${scenarioLabel}: matching initial value was missing.`);
-    assertCondition(Number.isFinite(matchingValue), `${scenarioLabel}: matching value was missing.`);
-    assertCondition(Number.isFinite(deltaFromInitial), `${scenarioLabel}: matching delta was missing.`);
-    assertCondition(Number.isFinite(adjustmentCount), `${scenarioLabel}: matching adjustment count was missing.`);
-    assert.equal(
-      deltaFromInitial,
-      matchingValue - initialValue,
-      `${scenarioLabel}: matching delta did not equal final minus initial.`
-    );
-    assertCondition(adjustmentCount >= 0, `${scenarioLabel}: matching adjustment count was negative.`);
-
-    if (row.matching_start_direction === "dark_start") {
-      assertCondition(
-        initialValue >= EXPERIMENT_CONFIG.matching.startValueRanges.dark.min &&
-          initialValue <= EXPERIMENT_CONFIG.matching.startValueRanges.dark.max,
-        `${scenarioLabel}: dark-start initial value was outside the configured range.`
-      );
-    }
-
-    if (row.matching_start_direction === "bright_start") {
-      assertCondition(
-        initialValue >= EXPERIMENT_CONFIG.matching.startValueRanges.bright.min &&
-          initialValue <= EXPERIMENT_CONFIG.matching.startValueRanges.bright.max,
-        `${scenarioLabel}: bright-start initial value was outside the configured range.`
-      );
-    }
-
-    if (MATCHING_INPUT_MODE === "adjusted") {
-      assert.equal(adjustmentCount, 3, `${scenarioLabel}: matching adjustment count was not 3.`);
-      assert.equal(deltaFromInitial, 1, `${scenarioLabel}: matching adjusted delta was not +1.`);
-      assert.equal(matchingValue, initialValue + 1, `${scenarioLabel}: matching final value was not initial + 1.`);
-    }
-  }
-}
-
-function assertSelection(selectionDebug, expectedSelection) {
-  assert.deepEqual(
-    selectionDebug?.target?.id,
-    expectedSelection.targetId,
-    "Unexpected target stimulus."
-  );
-  assert.deepEqual(
-    selectionDebug?.controls?.map((stimulus) => stimulus.id),
-    expectedSelection.controlIds,
-    "Unexpected control stimuli."
-  );
-  assert.deepEqual(
-    selectionDebug?.postSdStimuli?.map((stimulus) => stimulus.id),
-    expectedSelection.postSdIds,
-    "Unexpected post-SD stimuli."
-  );
-}
-
-function assertFinalResult({
-  definition,
-  result,
-  expectedCounts,
-  downloadedFilePath,
-  csvRecords,
-}) {
-  const observedConditionId =
-    result.conditionAssignmentDebug?.conditionId ?? result.experimentState?.assignedCondition?.id;
-  const resolvedDefinition = buildScenarioDefinition({
-    conditionId: observedConditionId ?? definition.conditionId,
-    scenarioId: definition.scenarioId,
-    participantId: definition.participantId,
-    runNumber: definition.runNumber,
-    attentionMode: definition.attentionMode,
-  });
-  const scenarioLabel = formatScenario(resolvedDefinition);
-  const saveResult = result.dataPipeSaveResult;
-  const uploadSummary = result.dataPipeUploadSummary;
-  const phaseCounts = result.phaseCounts ?? {};
-  const writingRows = result.rows.filter((row) => row.phase === "writing");
-  const completionCode = result.experimentState?.completionCode;
-  const expectedSaveStatus = SAVE_MODE === "datapipe" ? "saved_and_downloaded" : "downloaded";
-
-  assertCondition(saveResult, `${scenarioLabel}: dataPipeSaveResult was not available.`);
-  assert.equal(saveResult.status, expectedSaveStatus);
-  assertCondition(uploadSummary, `${scenarioLabel}: dataPipeUploadSummary was not available.`);
-  assert.deepEqual(uploadSummary.validationErrors ?? [], []);
-  assertCondition(
-    typeof completionCode === "string" && /^[A-Z2-9]{10}$/.test(completionCode),
-    `${scenarioLabel}: completion code was missing or malformed.`
-  );
-
-  assert.equal(phaseCounts.pre_sd, expectedCounts.preSd);
-  assert.equal(phaseCounts.pre_matching, expectedCounts.preMatching);
-  assert.equal(phaseCounts.post_matching, expectedCounts.postMatching);
-  assert.equal(phaseCounts.writing, expectedCounts.writing);
-  assert.equal(phaseCounts.post_sd, expectedCounts.postSd);
-  assert.equal(writingRows.length, 1);
-  assertCondition(Boolean(String(writingRows[0]?.essay ?? "").trim()), "Writing essay was empty.");
-
-  assertCondition(Boolean(downloadedFilePath), `${scenarioLabel}: downloaded CSV file path was missing.`);
-  assert.equal(path.basename(downloadedFilePath), saveResult.filename);
-
-  assertSelection(result.selectionDebug, resolvedDefinition.expectedSelection);
-
-  const csvPhaseCounts = buildPhaseCountsFromCsv(csvRecords);
-  assert.equal(
-    csvRecords.length,
-    buildExpectedAnalysisRowCount(expectedCounts),
-    `${scenarioLabel}: unexpected analysis CSV row count.`
-  );
-  assert.equal(csvPhaseCounts.consent, 1);
-  assert.equal(csvPhaseCounts.pre_sd, expectedCounts.preSd);
-  assert.equal(csvPhaseCounts.pre_matching, expectedCounts.preMatching);
-  assert.equal(csvPhaseCounts.writing, expectedCounts.writing);
-  assert.equal(csvPhaseCounts.post_matching, expectedCounts.postMatching);
-  assert.equal(csvPhaseCounts.post_sd, expectedCounts.postSd);
-  assertMatchingRows(csvRecords, expectedCounts, scenarioLabel);
-
-  const firstCsvRecord = csvRecords[0];
-  const consentRow = csvRecords.find((row) => row.phase === "consent");
-  const attentionSummary = summarizeAttentionChecks(csvRecords);
-  assert.equal(firstCsvRecord.completion_code, completionCode);
-  assertCondition(Boolean(String(firstCsvRecord.participant_id ?? "").trim()), `${scenarioLabel}: participant_id was missing.`);
-  assertCondition(Boolean(String(firstCsvRecord.condition_id ?? "").trim()), `${scenarioLabel}: condition_id was missing.`);
-  assert.equal(firstCsvRecord.prototype_stimulus_count, String(EXPERIMENT_CONFIG.prototypeStimulusCount));
-  assert.equal(firstCsvRecord.condition_id, resolvedDefinition.conditionId);
-  assert.equal(firstCsvRecord.participant_id, resolvedDefinition.participantId ?? firstCsvRecord.participant_id);
-  assertRequiredConsentFields(consentRow, scenarioLabel);
-  assert.equal(firstCsvRecord.selected_target_stimulus_id, resolvedDefinition.expectedSelection.targetId);
-  assert.equal(
-    firstCsvRecord.selected_control_stimulus_ids,
-    resolvedDefinition.expectedSelection.controlIds.join("|")
-  );
-  assert.equal(
-    firstCsvRecord.selected_post_sd_stimulus_ids,
-    resolvedDefinition.expectedSelection.postSdIds.join("|")
-  );
-  assert.equal(
-    firstCsvRecord.selected_control_stimulus_count,
-    String(EXPERIMENT_CONFIG.controlStimulusCount)
-  );
-  assert.equal(firstCsvRecord.selected_post_sd_stimulus_count, "10");
-
-  const writingRow = csvRecords.find((row) => row.phase === "writing");
-  assertCondition(writingRow, `${scenarioLabel}: writing row missing from CSV.`);
-  assert.equal(writingRow.completion_code, completionCode);
-  assert.equal(writingRow.stimulus_id, resolvedDefinition.expectedSelection.writingStimulusId);
-  assert.equal(
-    writingRow.writing_task_stimulus_role,
-    resolvedDefinition.expectedSelection.writingTaskStimulusRole
-  );
-  assert.equal(writingRow.stimulus_analysis_role, resolvedDefinition.expectedSelection.writingAnalysisRole);
-  if (resolvedDefinition.expectedSelection.writingPreSdRank) {
-    assert.equal(
-      writingRow.pre_sd_rank,
-      resolvedDefinition.expectedSelection.writingPreSdRank,
-      `${scenarioLabel}: writing stimulus did not have the expected pre-SD rank.`
-    );
-  }
-  assertCondition(Boolean(String(writingRow.essay ?? "").trim()), `${scenarioLabel}: CSV essay was empty.`);
-
-  const preSdRows = csvRecords.filter((row) => row.phase === "pre_sd");
-  const targetPreSdRow = preSdRows.find(
-    (row) => row.stimulus_id === resolvedDefinition.expectedSelection.targetId
-  );
-  assertCondition(targetPreSdRow, `${scenarioLabel}: target pre-SD row was missing.`);
-  assert.equal(
-    targetPreSdRow.pre_sd_rank,
-    resolvedDefinition.expectedSelection.targetPreSdRank ?? "1"
-  );
-
-  assertCondition(attentionSummary.total > 0, `${scenarioLabel}: no attention checks were recorded.`);
-  if (resolvedDefinition.attentionMode === "fail") {
-    assertCondition(
-      attentionSummary.failed > 0,
-      `${scenarioLabel}: expected at least one failed attention check.`
-    );
+  if (accepted) {
+    assert.equal(view.code, code);
+    assert.equal(view.support, null);
   } else {
-    assert.equal(attentionSummary.failed, 0, `${scenarioLabel}: expected all attention checks to pass.`);
+    assert.equal(view.code, null);
+    assert.ok(view.support && !view.text.includes(code));
   }
 
-  return {
-    resolvedDefinition,
-    attentionSummary,
-    consentSummary: {
-      signature: consentRow.consent_signature,
-      date: consentRow.consent_date,
-      gender: consentRow.consent_gender,
-      age: consentRow.consent_age,
-    },
-  };
+  // 同意記録を自動ダウンロードしない。明示的な失敗時にだけ本人のクリックで保存する。
+  assert.equal(view.consentButton, status[test.consent] === "failed");
+  await checkDownload(directory, uploads.get("responses"), completed);
+  await page.click("#download-responses");
+  await checkDownload(directory, uploads.get("responses"), completed);
+  if (view.consentButton) {
+    await page.click("#download-consent");
+    await checkDownload(directory, uploads.get("consent"), completed);
+  }
 }
 
-async function runTestScenario(definition) {
-  const expectedCounts = buildExpectedCounts();
-  let activeDefinition = definition;
-  let scenarioLabel = formatScenario(activeDefinition);
-  const scenarioUrl = buildScenarioUrl(definition);
-  const downloadDirectory = defaultDownloadDirectory;
-
-  logStep(`Scenario setup: ${scenarioLabel}`);
-  logInfo(`url: ${scenarioUrl}`);
-  logInfo(`headless: ${HEADLESS}`);
-
-  await fs.mkdir(downloadDirectory, { recursive: true });
-  const existingCsvFiles = new Set(await listCsvFiles(downloadDirectory));
-
-  let browser;
-
+async function runExperiment(page, test, uploads, directory, completed) {
+  const url = new URL(test.record.url);
+  url.searchParams.set("test", "true");
+  url.searchParams.set("testScenario", scenarios[test.record.conditionId]);
+  await page.goto(url.href);
+  await page.waitForSelector("#consent-submit-button");
+  const assignment = () => page.evaluate(() => ({
+    id: window.experimentState.participantId,
+    condition: window.experimentState.assignedCondition.id,
+    order: window.experimentState.activeStimuli.map((item) => item.id),
+  }));
+  const first = await assignment();
+  assert.equal(first.id, test.record.participantId);
+  assert.equal(first.condition, test.record.conditionId);
+  if (test.normal) {
+    await page.reload();
+    await page.waitForSelector("#consent-submit-button");
+    assert.deepEqual(await assignment(), first);
+  }
+  assert.equal(uploads.size, 0);
   try {
-    browser = await puppeteer.launch({
-      headless: HEADLESS,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    });
+    await completeTrials(page);
+  } catch (error) {
+    const diagnostic = await page.evaluate(() => ({
+      element: document.querySelector(".jspsych-content")?.firstElementChild?.id,
+      buttons: [...document.querySelectorAll("button, input[type=submit]")].map((b) => [b.id, b.disabled, b.dataset.clicked]),
+      checked: document.querySelectorAll("input[type=radio]:checked").length,
+      writing: document.querySelector("textarea")?.value.length,
+      match: document.querySelector(".matching-shell") != null,
+    }));
+    throw new Error("Trial did not advance " + JSON.stringify(diagnostic), { cause: error });
+  }
+  await checkFinish(page, test, uploads, directory, completed);
+}
 
-    const page = await browser.newPage();
-    page.setDefaultTimeout(DEFAULT_TIMEOUT_MS);
-    await page.setViewport({ width: 1440, height: 1200 });
+async function runParticipant(page, test, uploads, directory, completed) {
+  assert.equal(new URL(test.record.url).search, "");
+  await page.goto(test.record.url);
+  await page.waitForSelector("#consent-submit-button");
+  const initial = await page.evaluate(() => ({
+    query: location.search,
+    debug: "experimentState" in window,
+    checks: [...document.querySelectorAll("[data-consent-index]")].map((el) => el.checked),
+    fields: ["age", "gender", "signature"].map((name) => document.querySelector("#consent-" + name + "-input").value),
+    disabled: document.querySelector("#consent-submit-button").disabled,
+  }));
+  assert.deepEqual(initial, {
+    query: "", debug: false, checks: Array(6).fill(false), fields: ["", "", ""], disabled: true,
+  });
+  for (const checkbox of await page.$$("[data-consent-index]")) await checkbox.click();
+  await page.type("#consent-age-input", "30");
+  await page.select("#consent-gender-input", "prefer_not_to_say");
+  assert.ok(await page.$eval("#consent-submit-button", (button) => button.disabled));
+  await page.type("#consent-signature-input", "Test User");
+  assert.equal(uploads.size, 0);
+  await completeTrials(page, true);
 
-    page.on("pageerror", (error) => {
-      console.error(`[pageerror] ${error.message}`);
-    });
+  const code = checkCsv(uploads, test.record);
+  const rows = parseCsv(uploads.get("responses").data);
+  assert.ok(rows.every((row) => row.data_pipe_environment === "production" && row.condition_source === "invite"));
+  for (const row of rows.filter((r) => r.phase.endsWith("_sd"))) {
+    assert.equal(row.evaluation_score, "10");
+    assert.equal(row.brightness_score, "10");
+  }
+  assert.equal(await page.evaluate(() => "experimentState" in window || "dataPipeSaveResult" in window), false);
+  assert.equal(await page.$eval("#completion-code", (el) => el.innerText.trim()), code);
+  assert.equal(await page.$("#support-code, #download-consent"), null);
+  await checkDownload(directory, uploads.get("responses"), completed);
+  assert.equal(completed.length, 0);
+}
 
-    page.on("console", (message) => {
-      if (message.type() === "error" || message.type() === "warning") {
-        console.log(`[browser:${message.type()}] ${message.text()}`);
+async function rejectInvitations(page, uploads, directory) {
+  for (const hash of ["", "#invite=invalid", "#invite=" + "A".repeat(43)]) {
+    await page.goto(base.href + hash);
+    await page.waitForSelector("#assignment-error", { visible: true });
+    assert.equal(await page.$("#consent-submit-button"), null);
+    assert.equal(await page.evaluate(() => Boolean(window.experimentState)), false);
+    // ハッシュのみを変えてもページを再読み込みしないため、空のページを挟む。
+    await page.goto("about:blank");
+  }
+  assert.equal(uploads.size, 0);
+  assert.deepEqual(await fs.readdir(directory), []);
+}
+
+async function runCase(browser, test) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "brightness-e2e-"));
+  const context = await browser.createBrowserContext();
+  const completed = [];
+  downloadQueues.set(directory, completed);
+  await session.send("Browser.setDownloadBehavior", {
+    behavior: "allow", downloadPath: directory, browserContextId: context.id, eventsEnabled: true,
+  });
+  const uploads = new Map();
+  const errors = [];
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    await page.setBypassServiceWorker(true);
+    await page.setCacheEnabled(false);
+    await page.setRequestInterception(true);
+    page.on("request", async (request) => {
+      try {
+        await intercept(request, test, uploads);
+      } catch (error) {
+        errors.push(error);
+        if (!request.isInterceptResolutionHandled()) await request.abort().catch(() => {});
       }
     });
-
-    await installJsPsychCapture(page);
-    await configureDownloads(browser, page, downloadDirectory);
-
-    await page.goto(scenarioUrl, {
-      waitUntil: "networkidle2",
-      timeout: DEFAULT_TIMEOUT_MS,
-    });
-
-    await waitForJsPsychReady(page);
-    const conditionAssignmentDebug = await getConditionAssignmentDebug(page);
-    if (definition.conditionId === "pending_assignment") {
-      assertCondition(
-        KNOWN_CONDITION_IDS.includes(conditionAssignmentDebug?.conditionId),
-        `Unexpected assigned condition: ${conditionAssignmentDebug?.conditionId ?? "none"}`
-      );
-      activeDefinition = buildScenarioDefinition({
-        conditionId: conditionAssignmentDebug.conditionId,
-        scenarioId: definition.scenarioId,
-        participantId: definition.participantId,
-        runNumber: definition.runNumber,
-        attentionMode: definition.attentionMode,
-      });
-      scenarioLabel = formatScenario(activeDefinition);
-      logInfo(
-        `${definition.participantId}: assigned ${conditionAssignmentDebug.conditionId} via ${conditionAssignmentDebug.source}`
-      );
-      logInfo(`${definition.participantId}: attention mode ${activeDefinition.attentionMode}`);
+    if (test.record) {
+      page.on("pageerror", (error) => errors.push(error));
+      const run = test.manual ? runParticipant : runExperiment;
+      await run(page, test, uploads, directory, completed);
+    } else {
+      await rejectInvitations(page, uploads, directory);
     }
-
-    await runIntro(page, scenarioLabel);
-    await runConsent(page, scenarioLabel);
-    await captureStep(page, activeDefinition, "consent-after-submit");
-    await captureStep(page, activeDefinition, "pre-sd-start");
-    await runSdLoop(page, "pre_sd", expectedCounts.preSd, scenarioLabel, activeDefinition.attentionMode);
-    await page.waitForSelector(".matching-shell", { timeout: DEFAULT_TIMEOUT_MS });
-    await captureStep(page, activeDefinition, "pre-matching-start");
-
-    const selectionDebug = await getSelectionDebug(page);
-    assertCondition(selectionDebug, `${scenarioLabel}: selectionDebug was not published after pre_sd.`);
-    assertSelection(selectionDebug, activeDefinition.expectedSelection);
-
-    await waitForMatchingToComplete(
-      page,
-      "pre_matching",
-      expectedCounts.preMatching,
-      "textarea",
-      scenarioLabel
-    );
-    await captureStep(page, activeDefinition, "writing");
-    await runWriting(page, scenarioLabel);
-    await captureStep(page, activeDefinition, "post-matching-start");
-    await waitForMatchingToComplete(
-      page,
-      "post_matching",
-      expectedCounts.postMatching,
-      "input[type='radio']",
-      scenarioLabel
-    );
-    await captureStep(page, activeDefinition, "post-sd-start");
-    await runSdLoop(page, "post_sd", expectedCounts.postSd, scenarioLabel, activeDefinition.attentionMode);
-    await waitForDataSaveResult(page, scenarioLabel);
-    await captureStep(page, activeDefinition, "finish");
-
-    const finalResult = await collectFinalResult(page);
-    const downloadedFilePath = await waitForDownloadFile(
-      downloadDirectory,
-      existingCsvFiles,
-      finalResult.dataPipeSaveResult?.filename ?? null
-    );
-    const csvRecords = await readCsvRecords(downloadedFilePath);
-    const csvEvidencePath = await preserveCsvEvidence(downloadedFilePath);
-
-    const finalAssertions = assertFinalResult({
-      definition: activeDefinition,
-      result: finalResult,
-      expectedCounts,
-      downloadedFilePath,
-      csvRecords,
-    });
-    const { resolvedDefinition, attentionSummary, consentSummary } = finalAssertions;
-
-    logStep(`Scenario summary: ${scenarioLabel}`);
-    console.log(
-      JSON.stringify(
-        {
-          scenario: scenarioLabel,
-          participantId: resolvedDefinition.participantId,
-          conditionId: resolvedDefinition.conditionId,
-          saveStatus: finalResult.dataPipeSaveResult?.status,
-          dataPipeFilename: finalResult.dataPipeSaveResult?.filename,
-          completionCode: finalResult.experimentState?.completionCode,
-          attentionMode: resolvedDefinition.attentionMode,
-          attentionSummary,
-          consentSummary,
-          selectedTarget: resolvedDefinition.expectedSelection.targetId,
-          selectedControls: resolvedDefinition.expectedSelection.controlIds,
-          selectedPostSd: resolvedDefinition.expectedSelection.postSdIds,
-          downloadedFile: downloadedFilePath,
-          csvEvidenceFile: csvEvidencePath,
-          observedCounts: finalResult.phaseCounts,
-        },
-        null,
-        2
-      )
-    );
-
-    return {
-      participantId: resolvedDefinition.participantId,
-      conditionId: resolvedDefinition.conditionId,
-      scenarioId: resolvedDefinition.scenarioId,
-      attentionMode: resolvedDefinition.attentionMode,
-      attentionSummary,
-      consentSummary,
-      saveStatus: finalResult.dataPipeSaveResult?.status,
-      dataPipeFilename: finalResult.dataPipeSaveResult?.filename,
-      completionCode: finalResult.experimentState?.completionCode,
-      downloadedFile: downloadedFilePath,
-      csvEvidenceFile: csvEvidencePath,
-      phaseCounts: finalResult.phaseCounts,
-    };
+    if (errors.length) throw errors[0];
+    console.log("PASS", test.label);
+    return test.normal ? [...uploads.values()] : [];
+  } catch (error) {
+    throw new Error("Failed: " + test.label, { cause: errors[0] ?? error });
   } finally {
-    if (browser) {
-      await browser.close();
-    }
+    downloadQueues.delete(directory);
+    await context.close();
+    // このケースだけの一時フォルダ。保存先や既存の結果フォルダは削除しない。
+    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith("brightness-e2e-"));
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-async function main() {
-  const definitions = resolveScenarioDefinitions();
-  logStep("Test matrix");
-  logInfo(`base url: ${BASE_URL}`);
-  logInfo(`save mode: ${SAVE_MODE}`);
-  logInfo(`assignment coverage: ${ASSIGNMENT_COVERAGE}`);
-  logInfo(`screenshots: ${SCREENSHOTS_ENABLED}`);
-  logInfo(`attention mode: ${ATTENTION_MODE}`);
-  logInfo(`matching input mode: ${MATCHING_INPUT_MODE}`);
-  await cleanPreviousLiveResults();
-  await verifyRuntimeConfigForDataPipe();
+const tests = [
+  { label: "missing, malformed and unknown invitations" },
+  ...records.map((record) => ({
+    label: record.conditionId + " + reload", record, consent: 201, responses: 201, normal: true,
+  })),
+  ...[[202, 202], [400, 201], [201, 400], [400, 400], ["offline", "offline"], ["timeout", 201]]
+    .map(([consent, responses]) => ({
+      label: "consent " + consent + ", responses " + responses, record: records[0], consent, responses,
+    })),
+  {
+    label: "participant URL without query + manual entry", manual: true, consent: 201, responses: 201,
+    record: participantInvites.records.find((r) => r.conditionId === "objective_description_control"),
+  },
+];
 
-  if (ASSIGNMENT_COVERAGE === "all_conditions") {
-    const observedConditions = new Set();
-    const runSummaries = [];
-
-    await fs.mkdir(liveResultDirectory, { recursive: true });
-
-    for (let runNumber = 1; runNumber <= TEST_MAX_RUNS; runNumber += 1) {
-      const participantId = buildParticipantId(runNumber);
-      const definition = buildScenarioDefinition({
-        conditionId: "pending_assignment",
-        scenarioId: process.env.TEST_SCENARIO ?? "flat_mid",
-        participantId,
-        runNumber,
-        attentionMode: resolveAttentionModeForRun(runNumber),
-      });
-
-      const runSummary = await runTestScenario(definition);
-      runSummaries.push({
-        runNumber,
-        ...runSummary,
-      });
-      observedConditions.add(runSummary.conditionId);
-
-      const missingConditions = KNOWN_CONDITION_IDS.filter(
-        (conditionId) => !observedConditions.has(conditionId)
-      );
-      logInfo(
-        `observed conditions: ${Array.from(observedConditions).join(", ")}; missing: ${
-          missingConditions.join(", ") || "none"
-        }`
-      );
-
-      if (missingConditions.length === 0) {
-        break;
-      }
-    }
-
-    const missingConditions = KNOWN_CONDITION_IDS.filter(
-      (conditionId) => !observedConditions.has(conditionId)
-    );
-    const attentionModesObserved = Array.from(
-      new Set(runSummaries.map((runSummary) => runSummary.attentionMode).filter(Boolean))
-    );
-    const attentionFailureRuns = runSummaries.filter(
-      (runSummary) => (runSummary.attentionSummary?.failed ?? 0) > 0
-    );
-    const attentionAllPassRuns = runSummaries.filter(
-      (runSummary) =>
-        (runSummary.attentionSummary?.total ?? 0) > 0 &&
-        (runSummary.attentionSummary?.failed ?? 0) === 0
-    );
-
-    if (ATTENTION_MODE === "mixed") {
-      assertCondition(
-        attentionFailureRuns.length > 0,
-        "Expected at least one run with failed attention checks."
-      );
-      assertCondition(
-        attentionAllPassRuns.length > 0,
-        "Expected at least one run with all attention checks passed."
-      );
-    }
-
-    const summaryPath = path.join(liveResultDirectory, "summary.json");
-    const summary = {
-      baseUrl: BASE_URL,
-      saveMode: SAVE_MODE,
-      assignmentCoverage: ASSIGNMENT_COVERAGE,
-      attentionMode: ATTENTION_MODE,
-      matchingInputMode: MATCHING_INPUT_MODE,
-      attentionModesObserved,
-      attentionFailureRunCount: attentionFailureRuns.length,
-      attentionAllPassRunCount: attentionAllPassRuns.length,
-      maxRuns: TEST_MAX_RUNS,
-      participantPrefix: TEST_PARTICIPANT_PREFIX,
-      screenshotDirectory: SCREENSHOTS_ENABLED ? screenshotDirectory : null,
-      observedConditions: Array.from(observedConditions),
-      missingConditions,
-      runs: runSummaries,
-    };
-
-    await fs.writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, "utf8");
-    logStep("Assignment coverage summary");
-    console.log(JSON.stringify(summary, null, 2));
-    logInfo(`summary: ${summaryPath}`);
-
-    if (missingConditions.length > 0) {
-      logInfo(
-        `Reached TEST_MAX_RUNS=${TEST_MAX_RUNS} before observing all conditions. Missing: ${missingConditions.join(", ")}`
-      );
-    }
-
-    return;
+const browser = await puppeteer.launch({
+  headless: true,
+  args: [
+    "--no-proxy-server", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+  ],
+});
+const session = await browser.target().createCDPSession();
+const names = new Map();
+const downloadQueues = new Map();
+session.on("Browser.downloadWillBegin", ({ guid, suggestedFilename }) => {
+  names.set(guid, suggestedFilename);
+});
+session.on("Browser.downloadProgress", ({ guid, state, filePath }) => {
+  if (state === "completed" && filePath && downloadQueues.has(path.dirname(filePath))) {
+    downloadQueues.get(path.dirname(filePath)).push(names.get(guid));
   }
-
-  logInfo(`scenario count: ${definitions.length}`);
-
-  for (const definition of definitions) {
-    await runTestScenario(definition);
+});
+const captures = [];
+try {
+  for (let i = 0; i < tests.length; i += 3) {
+    const batch = await Promise.allSettled(tests.slice(i, i + 3).map((test) => runCase(browser, test)));
+    for (const result of batch) {
+      if (result.status === "rejected") throw result.reason;
+      captures.push(...result.value);
+    }
   }
+} finally {
+  await browser.close();
 }
 
-await main();
+// 明示時のみ、全試験合格後に通常成功3群のダミーCSVを保存。送信や上書きは行わない。
+if (process.env.TEST_CAPTURE_DIR) {
+  const output = path.resolve(process.env.TEST_CAPTURE_DIR);
+  assert.equal(captures.length, 6);
+  await fs.mkdir(output, { recursive: true });
+  for (const { filename, data } of captures) {
+    await fs.writeFile(path.join(output, filename), data, { flag: "wx" });
+  }
+}
+console.log("Local integration tests passed. DataPipe and CDN requests were mocked.");

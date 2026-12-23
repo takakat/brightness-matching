@@ -1,108 +1,47 @@
-import {
-  CONDITION_ASSIGNMENT_CONFIG,
-  CONDITION_IDS,
-  DEFAULT_CONDITION_ID,
-  getConditionById,
-  getConditionByIndex,
-} from "../config/conditions.js?v=20260702-condition-ratio";
+import { CONDITION_ORDER, getConditionById } from "../config/conditions.js";
+import { resolveInvitation } from "./invitations.js";
 
-function normalizeConditionId(value) {
-  // URL で条件を指定された場合でも、定義済み ID だけを有効にします。
-  if (!value) {
-    return null;
+// 受付を閉じたままでも、配布用URLの有効性までは確認できる。
+export class CollectionPausedError extends Error {
+  constructor() {
+    super("現在、実験の受付を停止しています。");
   }
-
-  const normalizedValue = String(value).trim();
-  return CONDITION_IDS.includes(normalizedValue) ? normalizedValue : null;
 }
 
-function createParticipantId() {
-  if (globalThis.crypto?.randomUUID) {
-    return globalThis.crypto.randomUUID();
+// 本番では群・参加者ID・送信先の上書きを受け付けない。
+// 画面単体のプレビューはローカルだけで利用でき、招待状は消費しない。
+export async function resolveAssignment({ location, dataPipe, allowTestMode, fetchManifest = fetch }) {
+  const { hash, searchParams, hostname } = location;
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  const preview = searchParams.get("preview");
+  if (local && preview && !hash) {
+    const conditionId = searchParams.get("condition") ?? CONDITION_ORDER[0];
+    if (!CONDITION_ORDER.includes(conditionId)) throw new Error("プレビューの群指定が不正です。");
+    return {
+      participantId: "preview", conditionId, conditionIndex: CONDITION_ORDER.indexOf(conditionId),
+      condition: getConditionById(conditionId), source: "preview",
+    };
   }
 
-  return `participant-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export function getOrCreateParticipantId({
-  searchParams,
-  storage = globalThis.localStorage,
-  persist = true,
-} = {}) {
-  // URL 指定、保存済み ID、新規生成の順で参加者 ID を決めます。
-  const params = searchParams ?? new URLSearchParams(globalThis.location?.search ?? "");
-  const requestedParticipantId = params.get(CONDITION_ASSIGNMENT_CONFIG.urlParticipantParam)?.trim();
-  const storedParticipantId = storage.getItem(CONDITION_ASSIGNMENT_CONFIG.currentParticipantStorageKey);
-  const participantId = requestedParticipantId || storedParticipantId || createParticipantId();
-
-  if (persist) {
-    storage.setItem(CONDITION_ASSIGNMENT_CONFIG.currentParticipantStorageKey, participantId);
+  const test = local && allowTestMode === true && dataPipe.environmentName === "test";
+  if ([...searchParams.keys()].some((key) => !test || !["test", "testScenario"].includes(key)) ||
+      !/^#invite=[A-Za-z0-9_-]{43}$/.test(hash)) {
+    throw new Error("クラウドワークスでお送りした個別の参加用URLを、末尾まで含めて開いてください。");
+  }
+  if (dataPipe.useConditionAssignment !== false ||
+      typeof dataPipe.experimentId !== "string" || !dataPipe.experimentId.trim() ||
+      (!test && dataPipe.environmentName !== "production")) {
+    throw new Error("現在、実験の受付を停止しています。");
   }
 
-  return participantId;
-}
-
-export function buildManualConditionAssignment({
-  participantId,
-  searchParams,
-  fallbackConditionId = DEFAULT_CONDITION_ID,
-} = {}) {
-  // プレビューや DataPipe 無効時は、URL 指定またはデフォルト条件で割り当てます。
-  const params = searchParams ?? new URLSearchParams(globalThis.location?.search ?? "");
-  const requestedConditionId = normalizeConditionId(params.get(CONDITION_ASSIGNMENT_CONFIG.urlConditionParam));
-  const conditionId = requestedConditionId || fallbackConditionId;
-
-  return {
-    participantId,
-    conditionId,
-    condition: getConditionById(conditionId),
-    source: requestedConditionId ? "url" : "default",
-  };
-}
-
-export async function assignParticipantConditionWithDataPipe({
-  participantId,
-  experimentId,
-  endpoint,
-  fetchImpl = globalThis.fetch,
-} = {}) {
-  // 本番時は DataPipe から条件番号を取得し、アプリ内の条件定義へ変換します。
-  if (!experimentId || experimentId === "SET_YOUR_DATAPIPE_EXPERIMENT_ID") {
-    throw new Error("DataPipe の experimentId が未設定です。config/experiment.js を更新してください。");
-  }
-
-  if (typeof fetchImpl !== "function") {
-    throw new Error("条件割り当てに必要な fetch が利用できません。");
-  }
-
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      experimentID: experimentId,
-    }),
+  // 補充時に旧URLの照合表を使わないよう、毎回最新の公開版を取得する。
+  const response = await fetchManifest("./config/invitations.json", {
+    cache: "no-store", signal: AbortSignal.timeout(15000),
   });
-
-  const responseData = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = responseData.message || "DataPipe から条件番号を取得できませんでした。";
-    throw new Error(message);
-  }
-
-  const conditionIndex = Number(responseData.condition);
-  if (!Number.isInteger(conditionIndex)) {
-    throw new Error("DataPipe から不正な条件番号が返されました。");
-  }
-
-  const condition = getConditionByIndex(conditionIndex);
-
-  return {
-    participantId,
-    conditionIndex,
-    conditionId: condition.id,
-    condition,
-    source: "datapipe",
-  };
+  if (!response.ok) throw new Error("参加用URLを確認できませんでした。通信環境をご確認ください。");
+  const manifest = await response.json();
+  if (manifest.test !== test) throw new Error("参加用URLの設定を確認できませんでした。");
+  const assignment = await resolveInvitation({ token: hash.slice("#invite=".length), manifest });
+  if (dataPipe.saveData !== true) throw new CollectionPausedError();
+  return assignment;
 }

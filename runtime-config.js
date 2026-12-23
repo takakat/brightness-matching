@@ -1,12 +1,12 @@
+// CAA_BM_wave4 の募集開始時にだけ saveData を有効にする。
+// パスワード、認証トークン、Drive の共有 URL は記入しない。
 globalThis.EXPERIMENT_RUNTIME = {
+  allowTestMode: false,
   dataPipe: {
     environmentName: "production",
-    useConditionAssignment: true,
-    saveData: true,
-    experimentId: "zcihSIJalpZz",
-    osfProjectId: "n5h4q",
-    osfDataComponentId: "ewv93",
-    conditionEndpoint: "https://pipe.jspsych.org/api/condition/",
-    dataEndpoint: "https://pipe.jspsych.org/api/data/",
+    useConditionAssignment: false,
+    saveData: false,
+    experimentId: "qz6PSuZWQODO",
+    timeoutMs: 20000,
   },
 };

@@ -1,12 +1,19 @@
 import { CONSENT_TEXT } from "../config/experiment.js";
 
-export function createConsentTrial() {
+// 同意日には、参加者の端末で表示される現地の日付を使う。
+export function localConsentDate(now = new Date()) {
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return [now.getFullYear(), month, day].join("-");
+}
+
+export function createConsentTrial(jsPsych) {
   // 同意文書、確認チェック、属性入力を 1 つの jsPsych trial として表示します。
   const { jsPsychHtmlKeyboardResponse } = window;
   const isTestMode = new URLSearchParams(window.location.search).get("test") === "true";
   const consentState = {
     agreedItems: new Array(CONSENT_TEXT.checklist.length).fill(isTestMode),
-    date: new Date().toISOString().slice(0, 10),
+    date: localConsentDate(),
     gender: isTestMode ? "prefer_not_to_say" : "",
     age: isTestMode ? "30" : "",
     signature: isTestMode ? "Test User" : "",
@@ -112,6 +119,12 @@ export function createConsentTrial() {
         <div class="consent-document">
           <h2>${CONSENT_TEXT.documentTitle}</h2>
           ${sectionHtml}
+          <section class="mini-panel consent-transfer">
+            <h3>データの送信と控えについて</h3>
+            <p>実験終了時に、氏名を含む同意記録と、年齢・性別を含む回答を別々のファイルで送信します。両方に共通の番号を付けます。研究担当者はDataPipeを通じて、自身のGoogle Drive内の非公開の専用フォルダに両方のファイルを一時的に受け取り、研究用PCに移します。</p>
+            <p>回答の控えはお使いのPCに自動でダウンロードされます。同意記録の送信に失敗した場合だけ、氏名を含む控えの保存をお願いします。ご本人だけが開ける場所で保管し、検収後に削除してください。</p>
+            <p>通常の完了報告には完了コードだけを使います。データが届かない場合は、研究担当者がクラウドワークスの個別メッセージで不足分の提出をお願いすることがあります。</p>
+          </section>
           <div class="consent-document-note">
             ${CONSENT_TEXT.acknowledgement}
           </div>
@@ -215,7 +228,7 @@ export function createConsentTrial() {
         }
 
         document.getElementById("consent-submit-button").disabled = true;
-        window.experimentJsPsych.finishTrial({
+        jsPsych.finishTrial({
           phase: "consent",
           consent_date: consentState.date,
           consent_gender: consentState.gender,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 import {
   ANALYSIS_CSV_COLUMNS,
-  buildAnalysisCsv,
+  buildSubmissionFiles,
   buildAnalysisRows,
 } from "../logic/analysisExport.js";
 
@@ -28,12 +28,13 @@ const rows = [
     consent_date: "2026-05-28",
     consent_gender: "female",
     consent_age: 25,
-    consent_signature: "Participant",
+    consent_signature: '試験, "名前"',
     consent_agreed_count: 4,
     consent_complete: true,
   },
   {
     phase: "pre_sd",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -77,6 +78,7 @@ const rows = [
   },
   {
     phase: "pre_sd",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -116,6 +118,7 @@ const rows = [
   },
   {
     phase: "pre_matching",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -138,6 +141,7 @@ const rows = [
   },
   {
     phase: "writing",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -153,10 +157,11 @@ const rows = [
     stimulus_id: "stimulus_020",
     stimulus_label: "Stimulus 020",
     char_count: 180,
-    essay: "objective description",
+    essay: '明るい, "空"\r\n青い海\n次の行',
   },
   {
     phase: "post_matching",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -179,6 +184,7 @@ const rows = [
   },
   {
     phase: "post_sd",
+    trial_type: "html-button-response",
     participant_id: "participant-001",
     subject_id: "participant-001",
     completion_code: "ABCD2345XY",
@@ -223,6 +229,7 @@ const rows = [
 
 const state = {
   participantId: "participant-001",
+  attemptId: "run_42",
   subjectId: "participant-001",
   completionCode: "ABCD2345XY",
   assignedConditionIndex: 1,
@@ -240,57 +247,113 @@ const state = {
 };
 
 const analysisRows = buildAnalysisRows(rows, state);
+assert.equal(analysisRows.length, 6);
+for (const record of analysisRows) {
+  assert.equal(record.participant_id, state.participantId);
+  assert.equal(record.attempt_id, state.attemptId);
+  assert.equal(record.condition_id, state.assignedCondition.id);
+  assert.equal(record.completion_code, state.completionCode);
+  assert.equal(record.consent_gender, "female");
+  assert.equal(record.consent_age, 25);
+  assert.notEqual(record.phase, "consent");
+  assert.ok(!("consent_signature" in record));
+  assert.ok(!("consent_date" in record));
+}
+const [preSd, nextPreSd, preMatch, writing, postMatch, postSd] = analysisRows;
+assert.equal(preSd.record_index, 1);
+assert.equal(preSd.phase_order, 2);
+assert.equal(preMatch.matching_trial_index_within_artwork, 1);
+assert.equal(writing.essay, rows[4].essay);
+assert.equal(preSd.phase, "pre_sd");
+assert.equal(preSd.pre_sd_rank, 1);
+assert.equal(preSd.sd_beauty, 0);
+assert.equal(preSd.sd_pleasant, 1);
+assert.equal(preSd.brightness_score, 5.5);
+assert.equal(preSd.softness_score, 6.5);
+assert.equal(preSd.attention_check_present, true);
+assert.equal(preSd.attention_check_expected, 10);
+assert.equal(preSd.attention_check_response, 10);
+assert.equal(preSd.attention_check_passed, true);
+assert.equal(preSd.attention_check_index, 1);
+assert.equal(preSd.attention_check_total_for_phase, 3);
+assert.equal(preSd.attention_check_phase_total, 3);
+assert.equal(preSd.attention_check_phase_passed_count, 1);
+assert.equal(preSd.attention_check_phase_failed_count, 2);
+assert.equal(preSd.attention_check_phase_all_passed, false);
+assert.equal(nextPreSd.attention_check_present, false);
+assert.equal(nextPreSd.attention_check_phase_total, 3);
+assert.equal(preMatch.matching_delta_from_initial, 82);
+assert.equal(writing.writing_task_stimulus_role, "target");
+assert.equal(postMatch.stimulus_analysis_role, "control");
+assert.equal(postMatch.matching_delta_from_initial, -65);
+assert.equal(postSd.is_post_sd_stimulus, true);
+assert.equal(postSd.attention_check_present, true);
+assert.equal(postSd.attention_check_passed, false);
+assert.equal(postSd.attention_check_phase_total, 2);
+assert.equal(postSd.attention_check_phase_passed_count, 0);
+assert.equal(postSd.attention_check_phase_failed_count, 2);
+assert.equal(postSd.attention_check_phase_all_passed, false);
+assert.equal(preSd.prototype_stimulus_count, 20);
+assert.equal(preSd.trial_type, "html-button-response");
 
-assert.equal(analysisRows.length, 7);
-assert.equal(analysisRows[1].phase, "pre_sd");
-assert.equal(analysisRows[1].pre_sd_rank, 1);
-assert.equal(analysisRows[1].sd_beauty, 0);
-assert.equal(analysisRows[1].sd_pleasant, 1);
-assert.equal(analysisRows[1].brightness_score, 5.5);
-assert.equal(analysisRows[1].softness_score, 6.5);
-assert.equal(analysisRows[1].attention_check_present, true);
-assert.equal(analysisRows[1].attention_check_expected, 10);
-assert.equal(analysisRows[1].attention_check_response, 10);
-assert.equal(analysisRows[1].attention_check_passed, true);
-assert.equal(analysisRows[1].attention_check_index, 1);
-assert.equal(analysisRows[1].attention_check_total_for_phase, 3);
-assert.equal(analysisRows[1].attention_check_phase_total, 3);
-assert.equal(analysisRows[1].attention_check_phase_passed_count, 1);
-assert.equal(analysisRows[1].attention_check_phase_failed_count, 2);
-assert.equal(analysisRows[1].attention_check_phase_all_passed, false);
-assert.equal(analysisRows[2].attention_check_present, false);
-assert.equal(analysisRows[2].attention_check_phase_total, 3);
-assert.equal(analysisRows[3].matching_delta_from_initial, 82);
-assert.equal(analysisRows[4].writing_task_stimulus_role, "target");
-assert.equal(analysisRows[5].stimulus_analysis_role, "control");
-assert.equal(analysisRows[5].matching_delta_from_initial, -65);
-assert.equal(analysisRows[6].is_post_sd_stimulus, true);
-assert.equal(analysisRows[6].attention_check_present, true);
-assert.equal(analysisRows[6].attention_check_passed, false);
-assert.equal(analysisRows[6].attention_check_phase_total, 2);
-assert.equal(analysisRows[6].attention_check_phase_passed_count, 0);
-assert.equal(analysisRows[6].attention_check_phase_failed_count, 2);
-assert.equal(analysisRows[6].attention_check_phase_all_passed, false);
-assert.equal(analysisRows[0].prototype_stimulus_count, 20);
-assert.equal(analysisRows[0].completion_code, "ABCD2345XY");
-assert.equal(analysisRows[0].trial_type, "html-button-response");
-assert.equal(analysisRows[0].consent_gender, "female");
-assert.equal(analysisRows[0].consent_age, 25);
+const { consent, responses } = buildSubmissionFiles(rows, state);
+assert.equal(consent.filename, "consent_participant-001_run_42.csv");
+assert.equal(responses.filename, "responses_participant-001_run_42.csv");
+assert.equal(consent.csvData, [
+  "participant_id,attempt_id,trial_type,consent_date,consent_signature,consent_agreed_count,consent_complete",
+  'participant-001,run_42,html-button-response,2026-05-28,"試験, ""名前""",4,true',
+].join("\n"));
 
-const csv = buildAnalysisCsv(rows, state);
-const [header, firstDataRow] = csv.split("\n");
-
+const [header, firstDataRow] = responses.csvData.split("\n");
 assert.equal(header, ANALYSIS_CSV_COLUMNS.join(","));
-assert.ok(header.includes("trial_type"));
-assert.ok(header.includes("completion_code"));
-assert.ok(header.includes("attention_check_passed"));
-assert.ok(header.includes("attention_check_phase_all_passed"));
-assert.ok(header.includes("consent_gender"));
-assert.ok(header.includes("consent_age"));
-assert.ok(firstDataRow.includes("consent"));
+assert.deepEqual(ANALYSIS_CSV_COLUMNS.filter((key) => key.startsWith("consent_")), [
+  "consent_gender", "consent_age",
+]);
+assert.ok(ANALYSIS_CSV_COLUMNS.includes("trial_type"));
+assert.ok(ANALYSIS_CSV_COLUMNS.includes("attention_check_passed"));
+assert.ok(ANALYSIS_CSV_COLUMNS.includes("attention_check_phase_all_passed"));
+assert.ok(firstDataRow.includes("participant-001,run_42"));
 assert.ok(firstDataRow.includes("html-button-response"));
 assert.ok(firstDataRow.includes("ABCD2345XY"));
-assert.ok(firstDataRow.includes("female"));
-assert.ok(csv.includes("stimulus_020"));
+assert.ok(firstDataRow.includes("female,25"));
+assert.ok(responses.csvData.includes("stimulus_020"));
+assert.ok(responses.csvData.includes('"明るい, ""空""\r\n青い海\n次の行"'));
+assert.ok(!responses.csvData.includes("名前"));
+assert.ok(!responses.csvData.includes("2026-05-28"));
 
-console.log(csv);
+// 改行を含まない例で本番と同数の行を確認。画面表示用の行は除外する。
+const fullRows = [
+  { phase: "intro" },
+  rows[0],
+  ...Array(20).fill(rows[1]),
+  ...Array(20).fill(rows[3]),
+  { ...rows[4], essay: "一行の回答" },
+  ...Array(20).fill(rows[5]),
+  ...Array(10).fill(rows[6]),
+  { phase: "finish" },
+];
+const fullFiles = buildSubmissionFiles(fullRows, state);
+assert.equal(fullFiles.consent.csvData, consent.csvData);
+assert.equal(fullFiles.responses.csvData.split("\n").length, 72);
+assert.ok(fullFiles.responses.csvData.endsWith(",female,25"));
+
+for (const key of ["participantId", "attemptId"]) {
+  for (const invalid of [undefined, "", "../foo", "a,b", 1]) {
+    assert.throws(() => buildSubmissionFiles(rows, { ...state, [key]: invalid }), /ID/);
+  }
+}
+assert.throws(() => buildSubmissionFiles([...rows, { participant_id: "other" }], state), /混在/);
+assert.throws(() => buildSubmissionFiles([...rows, { attempt_id: "other" }], state), /混在/);
+assert.throws(() => buildSubmissionFiles(rows.slice(1), state), /同意/);
+assert.throws(() => buildSubmissionFiles([rows[0], ...rows], state), /同意/);
+for (const invalid of [
+  { consent_signature: "  " },
+  { consent_complete: false },
+  { consent_date: "" },
+  { consent_agreed_count: 0 },
+  { consent_agreed_count: 1.5 },
+]) {
+  assert.throws(() => buildSubmissionFiles([{ ...rows[0], ...invalid }, ...rows.slice(1)], state), /同意/);
+}
+
+console.log("analysis-export smoke passed");

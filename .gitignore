@@ -7,3 +7,6 @@ test-results/
 .edge-headless-profile/
 .edge-profile/
 *.log
+private/
+*.csv
+.env*

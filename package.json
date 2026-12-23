@@ -8,11 +8,18 @@
     "build:pages": "node scripts/prepare-pages.mjs",
     "export:standalone": "node scripts/export-standalone.mjs",
     "start": "node server.js",
-    "test:smoke": "node tests/condition-assignment-smoke.mjs && node tests/selection-smoke.mjs && node tests/matching-trials-smoke.mjs && node tests/writing-stimulus-smoke.mjs && node tests/data-validation-smoke.mjs && node tests/data-summary-smoke.mjs && node tests/analysis-export-smoke.mjs && node tests/sd-order-smoke.mjs && node tests/stimulus-order-smoke.mjs",
+    "test:smoke": "node tests/consent-date-smoke.mjs && node tests/condition-assignment-smoke.mjs && node tests/invitations-smoke.mjs && node tests/submission-smoke.mjs && node tests/selection-smoke.mjs && node tests/matching-trials-smoke.mjs && node tests/writing-stimulus-smoke.mjs && node tests/data-validation-smoke.mjs && node tests/data-summary-smoke.mjs && node tests/analysis-export-smoke.mjs && node tests/sd-order-smoke.mjs && node tests/stimulus-order-smoke.mjs",
     "test:e2e": "node test-production.js",
-    "test": "start-server-and-test start http://localhost:8080 test:e2e"
+    "test": "start-server-and-test start http://127.0.0.1:8080 test:e2e"
   },
   "devDependencies": {
+    "@jspsych/plugin-call-function": "2.1.0",
+    "@jspsych/plugin-html-button-response": "2.1.0",
+    "@jspsych/plugin-html-keyboard-response": "2.1.0",
+    "@jspsych/plugin-preload": "2.1.0",
+    "@jspsych/plugin-survey-likert": "2.1.0",
+    "@jspsych/plugin-survey-text": "2.1.0",
+    "jspsych": "8.2.1",
     "puppeteer": "^25.1.0",
     "start-server-and-test": "^3.0.5"
   }
