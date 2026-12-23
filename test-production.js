@@ -1,11 +1,11 @@
-// ローカル限定。招待、設定、CDN、DataPipe はナビゲーション前に差し替える。
+// ローカル限定。招待、設定、DataPipe はナビゲーション前に差し替える。
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer from "puppeteer";
-import { cdn, parseCsv } from "./tests/browser-fixtures.mjs";
+import { parseCsv } from "./tests/browser-fixtures.mjs";
 import { createInvitations } from "./scripts/invitations.mjs";
 
 const base = new URL(process.env.TEST_BASE_URL ?? "http://127.0.0.1:8080/");
@@ -33,6 +33,10 @@ const participantRuntime = {
   allowTestMode: false,
   dataPipe: { ...runtime.dataPipe, environmentName: "production" },
 };
+const checkRuntime = {
+  allowTestMode: false,
+  dataPipe: { ...runtime.dataPipe, environmentName: "live-check", checkManifest: manifest },
+};
 const essay = 'ダミー回答, "引用符" と改行を含む。\n' + "テスト用の文章です。".repeat(16);
 const status = { 201: "stored", 202: "queued", 400: "failed", offline: "unknown", timeout: "unknown" };
 
@@ -41,10 +45,24 @@ async function intercept(request, test, uploads) {
   const method = request.method();
   // 唯一の実通信は指定したローカルサーバーへの GET。転送先も個別に検査する。
   if (method === "GET" && url.origin === base.origin && url.protocol === "http:") {
+    if (test.fault === "LOAD-APP" && url.pathname.endsWith("/pages/sdScale.js")) return request.abort();
+    if (test.fault === "LOAD-STYLE" && url.pathname.endsWith("/styles.css")) return request.abort();
+    if (test.fault === "LOAD-IMAGE" && url.pathname.endsWith("/stimulus_001.jpg")) return request.abort();
+    if (url.pathname.includes("/vendor/") && url.pathname.endsWith(".js") && test.fault) {
+      if (test.fault === "LOAD-CORE") return request.abort();
+      const injections = {
+        "LOAD-SD": "window.jsPsychSurveyLikert = undefined;",
+        "RUN-SD": "window.jsPsychSurveyLikert.prototype.trial = () => { throw new Error('test'); };",
+      };
+      if (injections[test.fault]) {
+        const source = await fs.readFile(new URL("." + url.pathname, import.meta.url), "utf8");
+        return request.respond({ contentType: "application/javascript", body: source + "\n" + injections[test.fault] });
+      }
+    }
     if (url.pathname.endsWith("/runtime-config.js")) {
       return request.respond({
         contentType: "application/javascript",
-        body: "globalThis.EXPERIMENT_RUNTIME = " + JSON.stringify(test.manual ? participantRuntime : runtime) + ";",
+        body: "globalThis.EXPERIMENT_RUNTIME = " + JSON.stringify(test.check ? checkRuntime : test.manual ? participantRuntime : runtime) + ";",
       });
     }
     if (url.pathname.endsWith("/config/invitations.json")) {
@@ -53,7 +71,6 @@ async function intercept(request, test, uploads) {
     }
     return request.continue();
   }
-  if (method === "GET" && cdn.has(url.href)) return request.respond(cdn.get(url.href));
   if (method === "GET" && ["blob:", "data:"].includes(url.protocol)) return request.continue();
 
   assert.equal(url.href, "https://pipe.jspsych.org/api/data/", "Unexpected request to " + url.origin);
@@ -115,7 +132,7 @@ async function completeTrials(page, manualInput = false) {
   }, { polling: 20, timeout: 40000 }, essay, manualInput);
 }
 
-function checkCsv(uploads, record) {
+function checkCsv(uploads, record, manual = false) {
   assert.deepEqual([...uploads.keys()].sort(), ["consent", "responses"]);
   const consentRows = parseCsv(uploads.get("consent").data);
   const rows = parseCsv(uploads.get("responses").data);
@@ -158,7 +175,8 @@ function checkCsv(uploads, record) {
   const writing = rows.find((r) => r.phase === "writing");
   assert.equal(writing.essay, essay);
   const other = record.conditionId === "irrelevant_control";
-  const target = record.conditionId === "counter_attitudinal" ? "stimulus_020" : "stimulus_001";
+  // 手入力相当では全作品を10点にするので、同点規則により最小IDが選ばれる。
+  const target = !manual && record.conditionId === "counter_attitudinal" ? "stimulus_020" : "stimulus_001";
   assert.equal(writing.selected_target_stimulus_id, target);
   assert.equal(writing.stimulus_id, other ? "stimulus_020" : target);
   assert.equal(writing.writing_task_stimulus_role, other ? "non_target" : "target");
@@ -251,9 +269,48 @@ async function runExperiment(page, test, uploads, directory, completed) {
   await checkFinish(page, test, uploads, directory, completed);
 }
 
+async function startWithFault(page, test, uploads, directory) {
+  const fault = test.fault;
+  await page.goto(test.record.url);
+  if (fault === "RUN-SD") {
+    await fillParticipantConsent(page, uploads);
+    await page.click("#consent-submit-button");
+  }
+  const warning = await page.waitForSelector("#startup-error, #experiment-error, #image-error", {visible:true});
+  const text = await warning.evaluate(el => el.innerText);
+  assert.ok(text.includes(fault) && text.includes("まだデータは送信されていません"));
+  assert.ok(!text.includes(test.record.token) && !text.includes("Test User"));
+  assert.equal(await page.$("#consent-submit-button, input, textarea, .sd-image"), null);
+  assert.equal(uploads.size, 0);
+  assert.deepEqual(await fs.readdir(directory), []);
+  if (fault === "LOAD-SD") {
+    test.fault = null;
+    await Promise.all([page.waitForNavigation(), page.click("#startup-error button")]);
+    assert.ok(page.url() === test.record.url);
+    await fillParticipantConsent(page, uploads);
+    await page.click("#consent-submit-button");
+    await page.waitForSelector("img.sd-image", {visible:true});
+    assert.equal(await page.$$eval("input[type=radio]:checked", all => all.length), 0);
+    assert.equal(uploads.size, 0);
+  }
+}
+
 async function runParticipant(page, test, uploads, directory, completed) {
   assert.equal(new URL(test.record.url).search, "");
+  if (test.check) {
+    const real = participantInvites.records.find(r => r.conditionIndex === test.record.conditionIndex);
+    await page.goto(real.url);
+    await page.waitForSelector("#collection-paused", {visible:true});
+    assert.equal(await page.$("input,button,textarea"), null);
+    await page.goto("about:blank");
+  }
   await page.goto(test.record.url);
+  await fillParticipantConsent(page, uploads);
+  await completeTrials(page, true);
+  await checkParticipant(page, test, uploads, directory, completed);
+}
+
+async function fillParticipantConsent(page, uploads) {
   await page.waitForSelector("#consent-submit-button");
   const initial = await page.evaluate(() => ({
     query: location.search,
@@ -271,11 +328,12 @@ async function runParticipant(page, test, uploads, directory, completed) {
   assert.ok(await page.$eval("#consent-submit-button", (button) => button.disabled));
   await page.type("#consent-signature-input", "Test User");
   assert.equal(uploads.size, 0);
-  await completeTrials(page, true);
+}
 
-  const code = checkCsv(uploads, test.record);
+async function checkParticipant(page, test, uploads, directory, completed) {
+  const code = checkCsv(uploads, test.record, true);
   const rows = parseCsv(uploads.get("responses").data);
-  assert.ok(rows.every((row) => row.data_pipe_environment === "production" && row.condition_source === "invite"));
+  assert.ok(rows.every((row) => row.data_pipe_environment === (test.check ? "live-check" : "production") && row.condition_source === "invite"));
   for (const row of rows.filter((r) => r.phase.endsWith("_sd"))) {
     assert.equal(row.evaluation_score, "10");
     assert.equal(row.brightness_score, "10");
@@ -326,7 +384,7 @@ async function runCase(browser, test) {
     });
     if (test.record) {
       page.on("pageerror", (error) => errors.push(error));
-      const run = test.manual ? runParticipant : runExperiment;
+      const run = test.fault ? startWithFault : test.manual ? runParticipant : runExperiment;
       await run(page, test, uploads, directory, completed);
     } else {
       await rejectInvitations(page, uploads, directory);
@@ -348,6 +406,13 @@ async function runCase(browser, test) {
 
 const tests = [
   { label: "missing, malformed and unknown invitations" },
+  ...["LOAD-CORE", "LOAD-SD", "LOAD-STYLE", "LOAD-APP", "LOAD-IMAGE", "RUN-SD"].map(fault => ({
+    label: "startup " + fault, fault, manual: true, record: participantInvites.records[0],
+  })),
+  ...records.map(record => ({
+    label: "researcher-only, no prefill " + record.conditionId,
+    check: true, manual: true, record, consent: 201, responses: 201,
+  })),
   ...records.map((record) => ({
     label: record.conditionId + " + reload", record, consent: 201, responses: 201, normal: true,
   })),
@@ -401,4 +466,4 @@ if (process.env.TEST_CAPTURE_DIR) {
     await fs.writeFile(path.join(output, filename), data, { flag: "wx" });
   }
 }
-console.log("Local integration tests passed. DataPipe and CDN requests were mocked.");
+console.log("Local integration tests passed. Bundled jsPsych, mock DataPipe, no external requests.");

@@ -5,18 +5,65 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="no-referrer">
   <title>オンライン絵画実験</title>
-  <link rel="stylesheet" href="https://unpkg.com/jspsych@8.2.1/css/jspsych.css">
+  <link rel="stylesheet" href="./vendor/jspsych-8.2.1.css">
   <link rel="stylesheet" href="./styles.css?v=wave4-3">
-  <script src="https://unpkg.com/jspsych@8.2.1"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-preload@2.1.0"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-html-button-response@2.1.0"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-survey-likert@2.1.0"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-survey-text@2.1.0"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-call-function@2.1.0"></script>
-  <script src="https://unpkg.com/@jspsych/plugin-html-keyboard-response@2.1.0"></script>
-  <script src="./runtime-config.js?v=wave4-3"></script>
+  <script defer src="./vendor/jspsych-8.2.1-plugins-2.1.0.js"></script>
+  <script defer src="./runtime-config.js?v=wave4-4"></script>
 </head>
 <body>
-  <script type="module" src="./app.js?v=wave4-3"></script>
+  <main id="startup" class="instruction-card" role="status">
+    <h1>実験の準備をしています</h1>
+    <p>しばらくお待ちください。</p>
+    <noscript>実験には JavaScript が必要です。ブラウザの設定を確認してください。</noscript>
+  </main>
+  <script type="module">
+    // app.js 自体を取得できない場合にも案内を出すため、起動処理だけをここに置く。
+    const screen = document.getElementById("startup");
+    function failed(code) {
+      screen.id = "startup-error";
+      screen.setAttribute("role", "alert");
+      screen.innerHTML = `
+        <h1>実験の準備ができませんでした</h1>
+        <p>まだデータは送信されていません。通信環境を確認し、再読み込みしてください。</p>
+        <p>繰り返す場合は、研究担当者にエラー番号 <strong></strong> をお知らせください。</p>
+        <button type="button" class="jspsych-btn">再読み込み</button>`;
+      screen.querySelector("strong").textContent = code;
+      screen.querySelector("button").onclick = () => location.reload();
+    }
+
+    const plugins = {
+      jsPsychPreload: "LOAD-PRELOAD", jsPsychHtmlKeyboardResponse: "LOAD-CONSENT",
+      jsPsychSurveyLikert: "LOAD-SD", jsPsychHtmlButtonResponse: "LOAD-MATCH",
+      jsPsychSurveyText: "LOAD-WRITE", jsPsychCallFunction: "LOAD-CALL",
+    };
+    async function boot() {
+      if (typeof window.initJsPsych !== "function") return failed("LOAD-CORE");
+      for (const [name, code] of Object.entries(plugins)) {
+        if (typeof window[name] !== "function" || !window[name].info) return failed(code);
+      }
+      // 取得に失敗しても sheet が生成され、規則の参照時に例外になるブラウザがある。
+      try {
+        for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+          if (!link.sheet?.cssRules.length) return failed("LOAD-STYLE");
+        }
+      } catch {
+        return failed("LOAD-STYLE");
+      }
+      if (!window.EXPERIMENT_RUNTIME?.dataPipe) return failed("LOAD-CONFIG");
+
+      // 読み込みを諦めた後で遅れて届いたモジュールから実験を開始しない。
+      const timeout = setTimeout(() => failed("LOAD-TIMEOUT"), 30000);
+      let app;
+      try {
+        app = await import("./app.js?v=wave4-4");
+      } catch {
+        return failed("LOAD-APP");
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (screen.id === "startup") await app.startExperiment();
+    }
+    boot().catch(() => failed("LOAD-INIT"));
+  </script>
 </body>
 </html>

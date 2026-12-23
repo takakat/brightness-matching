@@ -13,6 +13,9 @@ const filesToCopy = [
   "index.html",
   "runtime-config.js",
   "styles.css",
+  "vendor/jspsych-8.2.1-plugins-2.1.0.js",
+  "vendor/jspsych-8.2.1.css",
+  "vendor/NOTICE.txt",
 ];
 
 const directoriesToCopy = [

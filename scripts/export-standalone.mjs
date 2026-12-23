@@ -35,6 +35,7 @@ const directoriesToCopy = [
   "pages",
   "scripts",
   "tests",
+  "vendor",
 ];
 
 function ensureOutputIsOutsideProject() {

@@ -1,7 +1,7 @@
 import { EXPERIMENT_CONFIG } from "./config/experiment.js?v=wave4-1";
 import { getPreloadImages, getEnabledStimuli, shuffleStimuliForParticipant } from "./config/stimuli.js";
 import { EVALUATION_KEYS, getSdQuestions } from "./config/scales.js?v=20260627-attention-checks";
-import { CollectionPausedError, resolveAssignment } from "./logic/conditionAssignment.js?v=wave4-3";
+import { CollectionPausedError, resolveAssignment } from "./logic/conditionAssignment.js?v=wave4-4";
 import { buildSubmissionFiles } from "./logic/analysisExport.js?v=wave4-1";
 import { submitFiles } from "./logic/submission.js";
 import { summarizeExperimentRows } from "./logic/dataSummary.js?v=20260528-flow-validation";
@@ -80,7 +80,7 @@ async function saveExperimentData(jsPsych, state) {
   return result;
 }
 
-async function startExperiment() {
+export async function startExperiment() {
   const location = new URL(window.location.href);
   const { searchParams } = location;
   let conditionAssignment;
@@ -256,14 +256,25 @@ async function startExperiment() {
     };
   }
 
+  function preloadTrial(message) {
+    return {
+      type: jsPsychPreload,
+      images: preloadImages,
+      message,
+      max_load_time: 180000,
+      error_message: `
+        <main id="image-error" class="instruction-card" role="alert">
+          <h1>画像を読み込めませんでした</h1>
+          <p>まだデータは送信されていません。通信環境を確認して、このページを再読み込みしてください。</p>
+          <p>繰り返す場合は、研究担当者にエラー番号 LOAD-IMAGE をお知らせください。</p>
+        </main>`,
+    };
+  }
+
   function createNormalTimeline() {
     // 本番フロー: 同意、事前 SD、選定、マッチング、ライティング、保存、終了の順に実行します。
     return [
-      {
-        type: jsPsychPreload,
-        images: preloadImages,
-        message: "使用する画像を読み込んでいます...",
-      },
+      preloadTrial("使用する画像を読み込んでいます..."),
       createConsentTrial(jsPsych),
       ...createPreSdTimeline({
         stimuli: activeStimuli,
@@ -336,11 +347,7 @@ async function startExperiment() {
     state.postSdStimuli = [previewPostStimulus];
     state.postSdIndex = 0;
 
-    const commonPreload = {
-      type: jsPsychPreload,
-      images: preloadImages,
-      message: "プレビュー用の画像を読み込んでいます...",
-    };
+    const commonPreload = preloadTrial("プレビュー用の画像を読み込んでいます...");
 
     if (mode === "intro") {
       return [commonPreload, createIntroTrial()];
@@ -408,7 +415,22 @@ async function startExperiment() {
 
   const timeline = previewMode ? createPreviewTimeline(previewMode) : createNormalTimeline();
 
-  jsPsych.run(timeline);
+  try {
+    await jsPsych.run(timeline);
+  } catch {
+    // 同意直後の未送信と、回答開始後・送信後の停止を区別し、二重提出を避ける。
+    const rows = jsPsych.data.get().values();
+    const canRestart = !previewMode && !state.dataPipeSave &&
+      rows.every(row => row.phase === "consent" || row.trial_type === "preload");
+    const code = canRestart ? (rows.some(row => row.phase === "consent") ? "RUN-SD" : "RUN-START")
+      : (state.dataPipeSave ? "RUN-FINISH" : "RUN-TASK");
+    document.body.classList.remove("matching-page-mode");
+    document.body.innerHTML = `
+      <main id="experiment-error" class="instruction-card" role="alert">
+        <h1>実験画面を表示できませんでした</h1>
+        <p>${canRestart ? "まだデータは送信されていません。同じ参加用URLを開き直してください。"
+          : "再度実験を行わず、研究担当者にご連絡ください。ダウンロード済みのファイルは保管してください。"}</p>
+        <p>エラー番号 <strong>${code}</strong></p>
+      </main>`;
+  }
 }
-
-await startExperiment();

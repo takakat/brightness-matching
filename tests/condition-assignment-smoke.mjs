@@ -102,4 +102,24 @@ const result = await assign(local + query + testHash, options);
 assert.equal(result.participantId, dummy.records[0].participantId);
 assert.equal(result.conditionId, dummy.records[0].conditionId);
 assert.equal(result.source, "invite");
-console.log("PASS invitation assignment, refresh, preview and environment checks");
+// 公開環境での担当者確認。クエリによる上書きやテストと本番の同時開放を防ぐ。
+current = manifest;
+const rehearsal = createInvitations({ baseUrl, perGroup: 1, test: true });
+const only = { ...config, environmentName: "live-check", checkManifest: rehearsal.manifest };
+for (const r of rehearsal.records) {
+  const checked = await assign(r.url, { dataPipe: only });
+  assert.equal(checked.participantId, r.participantId);
+  assert.equal(checked.conditionIndex, r.conditionIndex);
+  assert.equal(checked.source, "invite");
+  await assert.rejects(assign(r.url), /無効/);
+  await assert.rejects(assign(r.url, { dataPipe: { ...only, saveData: false } }), CollectionPausedError);
+  await assert.rejects(assign(r.url, { dataPipe: { ...only, checkManifest: manifest } }), CollectionPausedError);
+  await assert.rejects(assign(r.url, { dataPipe: only, allowTestMode: true }), /停止/);
+  await assert.rejects(assign(r.url.replace("#", "?test=true#"), { dataPipe: only }), /個別/);
+}
+for (const r of records) {
+  await assert.rejects(assign(r.url, { dataPipe: only }), CollectionPausedError);
+  await assert.rejects(assign(r.url, { dataPipe: { ...only, checkManifest: { ...manifest, test: true } } }), CollectionPausedError);
+  await assert.rejects(assign(r.url, { dataPipe: { ...config, checkManifest: rehearsal.manifest } }), CollectionPausedError);
+}
+console.log("PASS invitation assignment, refresh, preview and researcher-only checks");

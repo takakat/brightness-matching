@@ -28,9 +28,11 @@ export async function resolveAssignment({ location, dataPipe, allowTestMode, fet
       !/^#invite=[A-Za-z0-9_-]{43}$/.test(hash)) {
     throw new Error("クラウドワークスでお送りした個別の参加用URLを、末尾まで含めて開いてください。");
   }
+  // 本人確認用URLには通常の画面を出す。自動入力もURLからの群指定も許可しない。
+  const liveCheck = dataPipe.environmentName === "live-check" && allowTestMode === false;
   if (dataPipe.useConditionAssignment !== false ||
       typeof dataPipe.experimentId !== "string" || !dataPipe.experimentId.trim() ||
-      (!test && dataPipe.environmentName !== "production")) {
+      (!test && !liveCheck && dataPipe.environmentName !== "production")) {
     throw new Error("現在、実験の受付を停止しています。");
   }
 
@@ -41,7 +43,16 @@ export async function resolveAssignment({ location, dataPipe, allowTestMode, fet
   if (!response.ok) throw new Error("参加用URLを確認できませんでした。通信環境をご確認ください。");
   const manifest = await response.json();
   if (manifest.test !== test) throw new Error("参加用URLの設定を確認できませんでした。");
-  const assignment = await resolveInvitation({ token: hash.slice("#invite=".length), manifest });
-  if (dataPipe.saveData !== true) throw new CollectionPausedError();
+  const token = hash.slice("#invite=".length);
+  if (liveCheck) {
+    // 照合表が誤って重複しても配布用の参加者は開始させない。
+    const production = await resolveInvitation({ token, manifest }).catch(() => null);
+    if (production || dataPipe.saveData !== true) throw new CollectionPausedError();
+    const check = dataPipe.checkManifest;
+    if (check?.test !== true) throw new CollectionPausedError();
+    return resolveInvitation({ token, manifest: check });
+  }
+  const assignment = await resolveInvitation({ token, manifest });
+  if (dataPipe.saveData !== true || dataPipe.checkManifest) throw new CollectionPausedError();
   return assignment;
 }

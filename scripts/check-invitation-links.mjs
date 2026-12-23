@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import puppeteer from "puppeteer";
 import { parseLedger } from "./invitations.mjs";
-import { cdn, parseCsv } from "../tests/browser-fixtures.mjs";
+import { parseCsv } from "../tests/browser-fixtures.mjs";
 import { getEnabledStimuli, shuffleStimuliForParticipant } from "../config/stimuli.js";
 import { renderInvitationReport } from "./invitation-report.mjs";
 
@@ -60,7 +60,6 @@ async function route(request, uploads) {
     assert.ok(built.has(asset), "Unknown asset");
     return request.respond(built.get(asset));
   }
-  if (method === "GET" && cdn.has(url.href)) return request.respond(cdn.get(url.href));
   if (method === "GET" && url.protocol === "blob:" && url.origin === origin) return request.continue();
   if (method === "GET" && url.protocol === "data:") return request.continue();
   if (method === "GET" && url.origin === origin && url.pathname === "/favicon.ico") return request.respond({status:204});

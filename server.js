@@ -15,6 +15,7 @@ const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".jpg": "image/jpeg",
   ".js": "application/javascript; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
   ".svg": "image/svg+xml",
@@ -34,7 +35,7 @@ function sendNotFound(res) {
 
 const server = http.createServer((req, res) => {
   const requestPath = resolveRequestPath(req.url);
-  if (!/^\/(?:index\.html|app\.js|runtime-config\.js|styles\.css|(?:logic|config|pages|assets)\/[\w./%-]+\.(?:js|jpg)|config\/invitations\.json)$/.test(requestPath)) {
+  if (!/^\/(?:index\.html|app\.js|runtime-config\.js|styles\.css|vendor\/(?:jspsych-8\.2\.1-plugins-2\.1\.0\.js|jspsych-8\.2\.1\.css|NOTICE\.txt)|(?:logic|config|pages|assets)\/[\w./%-]+\.(?:js|jpg)|config\/invitations\.json)$/.test(requestPath)) {
     return sendNotFound(res);
   }
   const filePath = path.join(root, requestPath);

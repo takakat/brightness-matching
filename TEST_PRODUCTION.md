@@ -26,6 +26,45 @@ Remove-Item Env:SERVE_DIST
 | 通信断・タイムアウト | 終了表示へ進み、再送しない。氏名入りの自動保存なし |
 | 照合 | 未着、重複、異なる実施ID、補充前のID、CSV不備を保留 |
 
+## 同意画面の前後で止まる場合
+
+jsPsych 8.2.1 と6プラグイン 2.1.0、CSSを実験サイトから配信します。配布ファイルは `node scripts/vendor-jspsych.mjs --check` で照合します。固定したパッケージから作り直すときは `node scripts/vendor-jspsych.mjs` を使います。
+
+- 旧版で評価用プラグインの取得だけを失敗させると、同意後に jsPsych が `Plugin not recognized` を返し、最初の評価画面が表示されない現象を再現できました。初回の記録には例外本文がなく、その回の原因は未確定です。
+- 新版は同意前に必要なプラグイン、画面のスタイル、設定、画像の準備を確認します。読み込み不良は `LOAD-…`、同意から最初の評価への遷移エラーは `RUN-SD` と表示します。実験モジュールの読み込みは30秒、画像の事前読み込みは180秒で案内を出します。課題の回答時間には影響しません。
+- 「まだデータは送信されていません」と表示された場合は、時刻とエラー番号を記録して同じURLを開き直します。回答開始後・送信後の障害では再実施を促さず、受信状況を確認します。エラーの再現テストは `npm.cmd test` に含まれます。
+
+## 本人試験の開始と解除
+
+この手順は公開サイトの操作からDriveへの保存までを確認します。下の接続試験スクリプトを併用すると、余分なCSVが届くため使いません。
+
+1. DataPipeの受付とサイトの通常受付がオフの状態で準備します。既存の本人試験用台帳がある場合はそのフォルダを `$check` に指定し、作成コマンドを省きます。試験用のURLは1回の完了につき1件です。別の日に新しい試験をする場合は、別名のフォルダを使います。
+
+~~~powershell
+$check = Join-Path $HOME 'CAA_paper\private\CAA_BM_wave4\manual-check-01'
+# 新規作成時のみ
+node scripts/invitations.mjs create --test --per-group 1 --private-dir $check --base-url https://takakat.github.io/brightness-matching/ --manifest (Join-Path $check 'manifest.json')
+~~~
+
+2. 試験用の照合値だけを設定します。配布用の台帳と照合表は変更しません。各操作の成功を確認してから次へ進みます。
+
+~~~powershell
+node scripts/manual-check.mjs verify $check
+node scripts/manual-check.mjs enable $check
+npm.cmd run build
+~~~
+
+3. 変更したコードと `index.html`、`runtime-config.js` をGitHub Pagesに反映し、公開完了を確認します。試験用URLでは同意画面が出て、本番用には受付停止画面が出ます。URLにテスト用クエリを付けず、非公開の試験用台帳にあるURLを使います。
+4. 保存先の件数を記録し、DataPipeの対象実験で「Accept new data」のみオンにします。3条件を各1回、架空の氏名で実施します。1回ごとに同意1行、回答71行、画面と回答の完了コードの一致を確認します。試験用IDは `test_`、回答の `data_pipe_environment` は `live-check` です。
+5. 完了時または中断時は、まずDataPipeの受付を停止し、再読み込みして停止を確認します。次の操作でサイトも受付停止に戻し、変更した2ファイルを再公開します。試験用3件は無効、本番用60件は停止になります。受信照合には今回の新着CSVだけを別フォルダに入れて使います。
+
+~~~powershell
+node scripts/manual-check.mjs disable
+npm.cmd run build
+# 以下は今回分を received に取得した後の照合
+python -X utf8 scripts/check-receipts.py (Join-Path $check 'received') --registry (Join-Path $check 'invitations.csv')
+~~~
+
 ## 研究担当者のGoogle Driveへの接続試験
 
 2026年12月23日に3群各1人分の試験を実施し、6件ともDriveから取得したCSVが送信前のファイルとバイト単位で一致しました。試験後はDataPipeの受付を停止しました。以下は再検証時の手順です。
