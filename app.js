@@ -1,7 +1,7 @@
 import { EXPERIMENT_CONFIG } from "./config/experiment.js?v=wave4-1";
 import { getPreloadImages, getEnabledStimuli, shuffleStimuliForParticipant } from "./config/stimuli.js";
 import { EVALUATION_KEYS, getSdQuestions } from "./config/scales.js?v=20260627-attention-checks";
-import { CollectionPausedError, resolveAssignment } from "./logic/conditionAssignment.js?v=wave4-3";
+import { CollectionPausedError, resolveAssignment } from "./logic/conditionAssignment.js?v=wave4-probe-1";
 import { buildSubmissionFiles } from "./logic/analysisExport.js?v=wave4-1";
 import { submitFiles } from "./logic/submission.js";
 import { summarizeExperimentRows } from "./logic/dataSummary.js?v=20260528-flow-validation";
