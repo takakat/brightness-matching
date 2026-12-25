@@ -335,6 +335,10 @@ async function test(record) {
     await page.waitForSelector(start);
     if (detailed) await page.reload({waitUntil:"load"});
     step="consent";
+    const studyTitle = await page.$eval(".consent-document h2", el => el.innerText.trim());
+    const metadataTitle = await page.$$eval(".consent-meta-label", labels =>
+      labels.find(el => el.innerText.trim() === "研究課題名")?.nextElementSibling?.innerText.trim());
+    assert.ok(studyTitle && studyTitle === metadataTitle);
     await consent(page,detailed,shot);
     assert.equal(uploads.size,0);
     step="trials";
@@ -343,6 +347,9 @@ async function test(record) {
     step="finish";
     await page.waitForSelector("#completion-code",{visible:true});
     assert.equal(errors.length,0);
+    step="debriefing";
+    const debriefing = await page.$eval(".finish-card .lead", el => el.innerText.trim());
+    assert.ok(debriefing.startsWith("事前説明では「" + studyTitle + "」とお伝えしましたが、"));
     step="CSV";
     const {code,attempt}=checkFiles(uploads,record,scenario,detailed);
     assert.ok(!codes.has(code) && !attempts.has(attempt));

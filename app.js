@@ -8,7 +8,7 @@ import { summarizeExperimentRows } from "./logic/dataSummary.js?v=20260528-flow-
 import { selectStimuli } from "./logic/selection.js";
 import { getTestScenarioId, isTestMode } from "./logic/testScenario.js";
 import { createConsentTrial } from "./pages/consent.js?v=wave4-2";
-import { createFinishTrial } from "./pages/finish.js?v=wave4-1";
+import { createFinishTrial } from "./pages/finish.js?v=wave4-2";
 import { createIntroTrial } from "./pages/intro.js?v=20260528-production-mode";
 import { buildMatchingPlan, createMatchingLoop } from "./pages/matching.js?v=wave4-5";
 import { createPreSdTimeline, createPostSdLoop } from "./pages/sdScale.js?v=20260627-attention-checks";

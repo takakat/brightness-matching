@@ -1,3 +1,5 @@
+import { CONSENT_TEXT } from "../config/experiment.js";
+
 const statusText = {
   stored: "受理済み",
   queued: "受理済み（転送待ち）",
@@ -56,7 +58,7 @@ function renderDebriefing() {
     <div class="mini-panel" style="margin-bottom: 18px;">
       <h2>デブリーフィング</h2>
       <p class="lead" style="margin-bottom: 8px;">
-        事前説明では「言語表現と思考プロセスの研究」とお伝えしましたが、実際には「自分の好みと異なる文章を書くことで、その対象への評価がどう変化するか（認知的不協和理論）」を調査する実験でした。<br>
+        事前説明では「${CONSENT_TEXT.documentTitle}」とお伝えしましたが、実際には「自分の好みと異なる文章を書くことで、その対象への評価がどう変化するか（認知的不協和理論）」を調査する実験でした。<br>
         正確な結果を得るため、意図的な隠蔽（カバーストーリーの使用）があったことをお詫び申し上げます。
       </p>
     </div>
