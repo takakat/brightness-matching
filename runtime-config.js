@@ -5,7 +5,7 @@ globalThis.EXPERIMENT_RUNTIME = {
   dataPipe: {
     environmentName: "production",
     useConditionAssignment: false,
-    saveData: false,
+    saveData: true,
     experimentId: "qz6PSuZWQODO",
     timeoutMs: 20000,
   },
