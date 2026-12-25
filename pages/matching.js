@@ -65,9 +65,8 @@ function createMatchingHtml({ stimulus }) {
     `--matching-shell-width: ${matchingConfig.shellWidthPx}px`,
     `--matching-frame-size: ${matchingConfig.frameSizePx}px`,
     `--matching-stage-gap: ${matchingConfig.stageGapPx}px`,
-    `--matching-patch-inset: ${matchingConfig.patchInsetPx}px`,
-    `--matching-visible-height: ${matchingConfig.frameSizePx - (matchingConfig.patchInsetPx * 2)}px`,
-    "--matching-artwork-ratio: 1",
+    // 従来の表示高（286px）を保ち、幅は読み込んだ絵画の縦横比に任せる。
+    `--matching-visible-height: ${matchingConfig.frameSizePx - 2 * matchingConfig.patchInsetPx + 2}px`,
   ].join("; ");
 
   return `
@@ -78,16 +77,8 @@ function createMatchingHtml({ stimulus }) {
         </div>
         <div class="matching-layout">
           <div class="matching-stage">
-            <div class="matching-target-column">
-              <div class="matching-figure-frame">
-                <img src="${stimulus.imagePath}" alt="${stimulus.label}" class="matching-stimulus">
-              </div>
-            </div>
-            <div class="matching-reference-column">
-              <div class="matching-reference-frame">
-                <div class="comparison-patch" id="comparison-patch"></div>
-              </div>
-            </div>
+            <img src="${stimulus.imagePath}" alt="${stimulus.label}" class="matching-stimulus">
+            <div class="comparison-patch" id="comparison-patch"></div>
           </div>
           <div class="matching-controls-panel">
             <div class="matching-controls">
@@ -186,22 +177,6 @@ export function createMatchingTrial({
     patch.style.backgroundColor = `rgb(${channel}, ${channel}, ${channel})`;
   }
 
-  function applyArtworkAspectRatio() {
-    const shell = document.querySelector(".matching-shell");
-    const image = document.querySelector(".matching-stimulus");
-    if (!shell || !image) {
-      return;
-    }
-
-    const naturalWidth = image.naturalWidth;
-    const naturalHeight = image.naturalHeight;
-    if (!naturalWidth || !naturalHeight) {
-      return;
-    }
-
-    shell.style.setProperty("--matching-artwork-ratio", String(naturalWidth / naturalHeight));
-  }
-
   function adjustValue(step) {
     matchingState.value = clampValue(
       matchingState.value + step,
@@ -216,13 +191,30 @@ export function createMatchingTrial({
     type: jsPsychHtmlButtonResponse,
     stimulus: () => createMatchingHtml({ stimulus: resolveTrialValue(stimulus) }),
     choices: ["Next"],
-    on_load: () => {
+    on_load: async () => {
       const isTestMode = new URLSearchParams(window.location.search).get("test") === "true";
       matchingState.value = resolveTrialValue(initialValue);
       matchingState.adjustmentCount = 0;
       document.body.classList.add("matching-page-mode");
-      applyArtworkAspectRatio();
+      const stage = document.querySelector(".matching-stage");
+      const image = stage.querySelector(".matching-stimulus");
+      const button = document.querySelector("#jspsych-html-button-response-btngroup button");
+      button.disabled = true;
+      // 初回やキャッシュの解放後にも、絵と比較刺激がそろうまで操作を受け付けない。
+      try {
+        await image.decode();
+      } catch {
+        if (!stage.isConnected) return;
+        const alert = document.createElement("p");
+        alert.setAttribute("role", "alert");
+        alert.textContent = "画像を表示できません。実験をやり直さず、研究担当者にエラー番号 MATCH-IMAGE をお知らせください。";
+        stage.closest(".matching-layout").replaceChildren(alert);
+        return;
+      }
+      if (!stage.isConnected) return;
       repaintPatch();
+      stage.classList.add("is-ready");
+      button.disabled = false;
 
       keyHandler = function handleKey(event) {
         if (event.key === "ArrowLeft" || event.key === "a" || event.key === "A") {
@@ -238,9 +230,8 @@ export function createMatchingTrial({
       document.addEventListener("keydown", keyHandler);
 
       if (isTestMode) {
-        const button = document.querySelector("button");
         setTimeout(() => {
-          if (button) button.click();
+          if (button.isConnected) button.click();
         }, 500);
       }
     },

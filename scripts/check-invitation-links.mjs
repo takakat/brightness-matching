@@ -120,7 +120,7 @@ async function automatic(page, scenario, group) {
     const btn = q("#jspsych-survey-likert-next, #jspsych-survey-text-next, #jspsych-html-button-response-btngroup button");
     if (!btn || btn.dataset.processed) return false;
     const img = q("img.sd-image,img.matching-stimulus,img.writing-target");
-    if (!img || !img.complete) return false;
+    if (!img || !img.complete || (q(".matching-shell") && btn.disabled)) return false;
     if (!img.naturalWidth || !img.getBoundingClientRect().width) throw Error("image");
     const artwork = img.src.split("/").pop().split(".")[0];
     btn.dataset.processed = "1";
@@ -190,7 +190,9 @@ async function detailedTrials(page, scenario, group, shot, stage) {
         const left=image.getBoundingClientRect();
         const right=document.querySelector("#comparison-patch").getBoundingClientRect();
         return image.naturalWidth>0 && left.left>=0 && left.right<right.left &&
-          right.right<=innerWidth && Math.abs(left.height-right.height)<1;
+          right.right<=innerWidth && Math.abs(left.height-right.height)<1 &&
+          Math.abs(left.width-right.width)<1 &&
+          Math.abs(left.width-left.height*image.naturalWidth/image.naturalHeight)<1;
       });
       assert.ok(layout, "painting and patch placement");
       if (!i && phase==="pre") await shot("matching");

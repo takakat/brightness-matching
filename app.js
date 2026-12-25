@@ -10,7 +10,7 @@ import { getTestScenarioId, isTestMode } from "./logic/testScenario.js";
 import { createConsentTrial } from "./pages/consent.js?v=wave4-2";
 import { createFinishTrial } from "./pages/finish.js?v=wave4-1";
 import { createIntroTrial } from "./pages/intro.js?v=20260528-production-mode";
-import { buildMatchingPlan, createMatchingLoop } from "./pages/matching.js?v=20260604-matching-copy";
+import { buildMatchingPlan, createMatchingLoop } from "./pages/matching.js?v=wave4-5";
 import { createPreSdTimeline, createPostSdLoop } from "./pages/sdScale.js?v=20260627-attention-checks";
 import { createWritingTrial } from "./pages/writing.js?v=wave4-2";
 
@@ -416,6 +416,8 @@ export async function startExperiment() {
   const timeline = previewMode ? createPreviewTimeline(previewMode) : createNormalTimeline();
 
   try {
+    // jsPsych は body に表示領域を追加するため、起動中の案内はここで取り除く。
+    document.getElementById("startup")?.remove();
     await jsPsych.run(timeline);
   } catch {
     // 同意直後の未送信と、回答開始後・送信後の停止を区別し、二重提出を避ける。

@@ -45,6 +45,14 @@ async function intercept(request, test, uploads) {
   const method = request.method();
   // 唯一の実通信は指定したローカルサーバーへの GET。転送先も個別に検査する。
   if (method === "GET" && url.origin === base.origin && url.protocol === "http:") {
+    if (test.cold && url.pathname.endsWith("/config/stimuli.js") && !url.search) {
+      // プレビューでのみ事前読み込みを省き、初回表示まで画像の返却を保留する。
+      return request.respond({
+        contentType: "application/javascript",
+        body: 'export * from "./stimuli.js?original"; export const getPreloadImages = () => [];',
+      });
+    }
+    if (test.cold && url.pathname.endsWith(".jpg")) return;
     if (test.fault === "LOAD-APP" && url.pathname.endsWith("/pages/sdScale.js")) return request.abort();
     if (test.fault === "LOAD-STYLE" && url.pathname.endsWith("/styles.css")) return request.abort();
     if (test.fault === "LOAD-IMAGE" && url.pathname.endsWith("/stimulus_001.jpg")) return request.abort();
@@ -101,6 +109,8 @@ async function intercept(request, test, uploads) {
 // DOM から通常と同じ入力とボタン操作をする。マッチングは1段階調整し、各試行を1回だけ送る。
 async function completeTrials(page, manualInput = false) {
   await page.waitForFunction((writing, manual) => {
+    // 同意から終了まで、jsPsych の表示領域の外にも準備画面を残さない。
+    if (document.getElementById("startup")) throw new Error("Startup screen still present during experiment");
     if (document.querySelector(".finish-card")) return manual || Boolean(window.dataPipeSaveResult);
     const button = document.querySelector(
       "#consent-submit-button, #jspsych-survey-likert-next, #jspsych-survey-text-next, " +
@@ -117,6 +127,24 @@ async function completeTrials(page, manualInput = false) {
     if (radios.length && new Set([...radios].map((r) => r.name)).size !==
         document.querySelectorAll("input[type=radio]:checked").length) return false;
     if (document.querySelector(".matching-shell")) {
+      const image = document.querySelector("img.matching-stimulus");
+      const patch = document.querySelector("#comparison-patch");
+      if (!image || !patch) throw new Error("Missing matching stimulus");
+      if (!image.complete || button.disabled) return false;
+      if (!image.naturalWidth || !image.naturalHeight) throw new Error("Matching artwork failed to load");
+
+      // 初回も含めて検査する。正方形の img とパッチが同寸でも、絵の左右や上下に
+      // 余白が入ることがあるため、元の縦横比で収まる絵そのものの寸法と照合する。
+      const box = image.getBoundingClientRect();
+      const gray = patch.getBoundingClientRect();
+      const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+      const width = image.naturalWidth * scale;
+      const height = image.naturalHeight * scale;
+      if (scale <= 0 || [box, gray].some(rect =>
+        Math.abs(rect.width - width) >= 1 || Math.abs(rect.height - height) >= 1
+      )) {
+        throw new Error(`Matching size mismatch: artwork ${width}x${height}, image ${box.width}x${box.height}, patch ${gray.width}x${gray.height}`);
+      }
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     }
     const textarea = document.querySelector("textarea");
@@ -185,7 +213,7 @@ function checkCsv(uploads, record, manual = false) {
 
 async function checkDownload(directory, upload, completed) {
   const file = path.join(directory, upload.filename);
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + 20000;
   // Chrome が一時ファイルを確定した後で内容を照合する。
   while (Date.now() < deadline && !completed.length) await sleep(50);
   assert.equal(completed.shift(), upload.filename, "Unexpected or missing download");
@@ -358,6 +386,40 @@ async function rejectInvitations(page, uploads, directory) {
   assert.deepEqual(await fs.readdir(directory), []);
 }
 
+async function checkFirstMatching(page, uploads) {
+  for (const phase of ["pre", "post"]) {
+    const pending = page.waitForRequest(r => new URL(r.url()).pathname.endsWith(".jpg"));
+    await page.goto(base.href + "?preview=" + phase + "-matching", { waitUntil: "domcontentloaded" });
+    const request = await pending;
+    await page.waitForSelector("img.matching-stimulus");
+    const next = "#jspsych-html-button-response-btngroup button";
+    assert.equal(await page.$("#startup"), null);
+    assert.ok(await page.$eval(next, b => b.disabled));
+    for (const selector of ["img.matching-stimulus", "#comparison-patch"]) {
+      assert.equal(await page.$eval(selector, el => getComputedStyle(el).visibility), "hidden");
+    }
+    if (phase === "post") {
+      await request.abort();
+      await page.waitForSelector('[role="alert"]', { visible: true });
+      assert.ok(await page.$eval('[role="alert"]', el => el.innerText.includes("MATCH-IMAGE")));
+      assert.ok(await page.$eval(next, b => b.disabled));
+      continue;
+    }
+    // 縦長の絵を使い、初回だけ正方形の枠が残る不具合を検出する。
+    const body = await fs.readFile(new URL("./assets/stimuli/stimulus_002.jpg", import.meta.url));
+    await request.respond({ contentType: "image/jpeg", body });
+    await page.waitForSelector("#comparison-patch", { visible: true });
+    assert.ok(await page.$eval("img.matching-stimulus", img => {
+      const left = img.getBoundingClientRect();
+      const right = document.querySelector("#comparison-patch").getBoundingClientRect();
+      return left.width < left.height && Math.abs(left.height * img.naturalWidth / img.naturalHeight - left.width) < 0.1 &&
+        left.width === right.width && left.height === right.height && left.top === right.top;
+    }));
+    assert.equal(await page.$eval(next, b => b.disabled), false);
+  }
+  assert.equal(uploads.size, 0);
+}
+
 async function runCase(browser, test) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "brightness-e2e-"));
   const context = await browser.createBrowserContext();
@@ -382,8 +444,10 @@ async function runCase(browser, test) {
         if (!request.isInterceptResolutionHandled()) await request.abort().catch(() => {});
       }
     });
-    if (test.record) {
-      page.on("pageerror", (error) => errors.push(error));
+    if (test.record || test.cold) page.on("pageerror", (error) => errors.push(error));
+    if (test.cold) {
+      await checkFirstMatching(page, uploads);
+    } else if (test.record) {
       const run = test.fault ? startWithFault : test.manual ? runParticipant : runExperiment;
       await run(page, test, uploads, directory, completed);
     } else {
@@ -405,6 +469,7 @@ async function runCase(browser, test) {
 }
 
 const tests = [
+  { label: "first matching with delayed or missing artwork", cold: true },
   { label: "missing, malformed and unknown invitations" },
   ...["LOAD-CORE", "LOAD-SD", "LOAD-STYLE", "LOAD-APP", "LOAD-IMAGE", "RUN-SD"].map(fault => ({
     label: "startup " + fault, fault, manual: true, record: participantInvites.records[0],
